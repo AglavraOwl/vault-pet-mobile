@@ -18,6 +18,9 @@ class PetStage {
     this.hidden = false;
     this.interactive = false;
     this.mouse = null; // 마지막 마우스 자리 (옵시디언 창 좌표)
+    this.lastRect = null; // vault-pet-mobile: 마지막으로 적용한 무대 자리 (키보드가 올라와 있는 동안 이 자리를 지킨다)
+    this.stable = null; // 키보드가 없을 때의 화면 크기 { w, h }
+    this.kbd = false; // 소프트 키보드가 올라와 있다
     this.dragInset = 0; // 무대 윗변을 내릴 만큼 (맨 위 탭 바 높이, measureDragInset)
     this.cleanup = [];
   }
@@ -78,6 +81,7 @@ class PetStage {
       this.cleanup.push(() => ro.disconnect());
     }
     on(window, 'resize', () => this.fit());
+    if (window.visualViewport) on(window.visualViewport, 'resize', () => this.fit());
     // 탭 바가 생기거나 사라지면 무대 윗변도 다시 잡는다 (작업 영역 크기는 그대로라 위 관찰자로는 모른다)
     const wsp = this.plugin.app && this.plugin.app.workspace;
     if (wsp && wsp.on) {
@@ -100,6 +104,63 @@ class PetStage {
   // 윗변은 맨 위 탭 바 아래. 제목 표시줄을 숨긴 창에서는 탭 바 빈 곳이 창을 끄는 자리(app-region: drag)인데,
   // 무대가 그 위를 덮으면 pointer-events: none 이어도 창 옮기기·더블클릭 최대화가 막힌다 (이슈 #2)
   rect() {
+    return this.kbd && this.lastRect ? this.lastRect : this.computeRect();
+  }
+
+  // vault-pet-mobile: 바닥(무대 아랫변)을 설정(floorMode)에 따라 옮긴다.
+  //   window  = 지금까지처럼 작업 영역 맨 아래
+  //   topPane = 맨 위 줄 창(탭 묶음)의 아랫변. 위아래로 나눈 화면에서 아래 창(글 쓰는 곳)을 안 가린다
+  //   custom  = 작업 영역 높이의 floorPct % 자리
+  floorBottom(bottom, ws) {
+    const settings = this.plugin.settings;
+    const mode = settings && settings.get('floorMode');
+    if (mode !== 'topPane' && mode !== 'custom') return bottom;
+    let b = bottom;
+    if (mode === 'topPane') {
+      const pb = this.topPaneBottom();
+      if (pb != null && pb < b) b = pb;
+    } else {
+      const pct = Number(settings.get('floorPct'));
+      if (Number.isFinite(pct)) b = Math.min(b, ws.top + (bottom - ws.top) * (pct / 100));
+    }
+    return Math.max(b, ws.top + this.dragInset + 80); // 고양이가 설 수 있는 최소 높이
+  }
+
+  // 가운데 편집 영역(루트 분할)에서 맨 위 줄에 있는 창들의 아랫변. 맨 위 줄 = 윗변이 가장 위인 창과 4px 안에 있는 창들 (좌우로 나눈 창도 한 줄이다)
+  topPaneBottom() {
+    const root = document.querySelector('.workspace-split.mod-root');
+    if (!root) return null;
+    const rects = [];
+    for (const el of root.querySelectorAll('.workspace-tabs')) {
+      const r = el.getBoundingClientRect();
+      if (r.width >= 50 && r.height >= 50) rects.push(r);
+    }
+    if (!rects.length) return null;
+    const top = Math.min(...rects.map((r) => r.top));
+    return Math.min(...rects.filter((r) => r.top <= top + 4).map((r) => r.bottom));
+  }
+
+  // 소프트 키보드가 올라와 화면이 줄었나 (모바일 옵시디언만). 올라와 있으면 무대 크기를 건드리지 않는다
+  keyboardHold() {
+    this.kbd = false;
+    const on = this.plugin.settings && this.plugin.settings.get('floorKeyboard');
+    if (!on || !document.body.classList.contains('is-mobile')) {
+      this.stable = null;
+      return false;
+    }
+    const vv = window.visualViewport;
+    const w = window.innerWidth;
+    const h = Math.round(vv ? Math.min(window.innerHeight, vv.height) : window.innerHeight);
+    const st = this.stable;
+    if (st && st.w === w && h < st.h - 120 && this.lastRect) {
+      this.kbd = true;
+      return true;
+    }
+    this.stable = { w, h };
+    return false;
+  }
+
+  computeRect() {
     const ws = document.querySelector('.workspace');
     if (ws) {
       const r = ws.getBoundingClientRect();
@@ -109,7 +170,7 @@ class PetStage {
         // 상태 표시줄이 작업 영역 폭을 거의 다 덮을 때만 그 위가 바닥이다. 요즘 옵시디언은 작업 영역이 창 맨 아래까지 오고
         // 상태 표시줄은 오른쪽 아래에 떠 있는 작은 알약이라, 그 윗변을 바닥으로 삼으면 화면 전체에서 고양이가 뜬다 (이슈 #6)
         const spans = sr && sr.width >= r.width * 0.6;
-        const bottom = spans && sr.height && sr.top < r.bottom && sr.top > r.top + r.height / 2 ? sr.top : r.bottom;
+        const bottom = this.floorBottom(spans && sr.height && sr.top < r.bottom && sr.top > r.top + r.height / 2 ? sr.top : r.bottom, r);
         const top = Math.min(r.top + this.dragInset, bottom - 50);
         // 가로는 가운데 편집 영역(루트 분할)만. 양옆 사이드바와 리본 아래쪽 버튼(볼트 바꾸기·도움말·설정) 위를 걷지 않게 한다.
         // 오른쪽 아래에 떠 있는 상태 표시줄 알약도 비켜 선다. 고양이를 누르려다 그 버튼을 잘못 누르지 않게 (이슈 #22)
@@ -145,10 +206,13 @@ class PetStage {
     return inset;
   }
 
-  fit() {
+  fit(force = false) {
     if (!this.el) return;
+    if (force) this.kbd = false;
+    else if (this.keyboardHold()) return;
     this.dragInset = this.measureDragInset();
-    const r = this.rect();
+    const r = this.computeRect();
+    this.lastRect = r;
     Object.assign(this.el.style, { left: `${Math.round(r.left)}px`, top: `${Math.round(r.top)}px`, width: `${Math.round(r.width)}px`, height: `${Math.round(r.height)}px` });
   }
 

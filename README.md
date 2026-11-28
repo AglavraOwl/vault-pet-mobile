@@ -1,3 +1,13 @@
+> **Vault Pet Mobile** is an unofficial fork of [Vault Pet](https://github.com/elliott-json-park/obsidian-vault-pet) by Elliott Park (MIT). It is *not* affiliated with the original author, and the upstream project treats mobile as out of scope.
+>
+> What differs from upstream:
+> - Runs on mobile and tablets (`isDesktopOnly` is `false`). Tapping the cat with a stylus works; finger drags are untested.
+> - **Settings → Vault Pet Mobile → Floor position**: bottom of the workspace (as upstream), bottom of the top pane (for a screen split top/bottom, so the cat stays out of the pane you write in), or a custom height.
+> - **Stay put when the keyboard opens**: on mobile, the cat keeps its place instead of riding up when the on-screen keyboard shrinks the window.
+> - Plugin id is `vault-pet-mobile`, so it installs next to the original without sharing its data.
+>
+> Install with [BRAT](https://github.com/TfTHacker/obsidian42-brat): *Add beta plugin* and paste this repository's URL.
+
 # Vault Pet
 
 **A pixel cat that lives at the bottom of your vault, helps you build good note habits and grows every time you write.**

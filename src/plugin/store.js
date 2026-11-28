@@ -46,6 +46,10 @@ const DEFAULT_SETTINGS = {
   showPet: true, // 화면에 고양이를 띄운다 (끄면 하우스에서만 본다)
   houseInSidebar: false, // 리본·상태 표시줄로 여는 하우스를 오른쪽 사이드바에 띄운다
   position: null, // { x, v: 3 } 고양이 발밑의 가로 자리 (펫 무대 안 좌표)
+  // vault-pet-mobile: 고양이 바닥(무대 아랫변). 'window' = 작업 영역 맨 아래(기본) | 'topPane' = 맨 위 창의 아랫변 | 'custom' = 작업 영역 높이의 floorPct %
+  floorMode: 'window',
+  floorPct: 50, // floorMode 가 'custom' 일 때 바닥 높이 (위에서부터 %)
+  floorKeyboard: true, // 소프트 키보드가 올라오면 무대 크기를 고정한다 (모바일)
 
   tugLevel: 'mid',
   // 2.10.0 LP 플레이어: LP 폴더(볼트 안 경로) · 고른 색 · 무늬 · 음량 · 집중 시간과 같이 틀기

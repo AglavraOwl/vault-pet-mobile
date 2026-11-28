@@ -212,6 +212,46 @@ class KitSettingTab extends PluginSettingTab {
     new Setting(el)
       .setName(t('tray.resetPos'))
       .addButton((b) => b.setButtonText(t('tray.resetPos')).onClick(() => p.host.resetPosition()));
+    // vault-pet-mobile: 바닥 위치 · 키보드 (모바일에서 위아래로 나눈 화면)
+    const refit = () => { if (p.stage) p.stage.fit(true); };
+    new Setting(el)
+      .setName(t('obs.floor'))
+      .setDesc(t('obs.floorDesc'))
+      .addDropdown((d) =>
+        d
+          .addOption('window', t('obs.floorWindow'))
+          .addOption('topPane', t('obs.floorTopPane'))
+          .addOption('custom', t('obs.floorCustom'))
+          .setValue(p.settings.get('floorMode'))
+          .onChange((v) => {
+            p.host.setSettings({ floorMode: v });
+            refit();
+            this.display();
+          }),
+      );
+    if (p.settings.get('floorMode') === 'custom') {
+      new Setting(el)
+        .setName(t('obs.floorPct'))
+        .addSlider((sl) =>
+          sl
+            .setLimits(10, 100, 1)
+            .setValue(p.settings.get('floorPct'))
+            .setDynamicTooltip()
+            .onChange((v) => {
+              p.host.setSettings({ floorPct: v });
+              refit();
+            }),
+        );
+    }
+    new Setting(el)
+      .setName(t('obs.floorKbd'))
+      .setDesc(t('obs.floorKbdDesc'))
+      .addToggle((tg) =>
+        tg.setValue(p.settings.get('floorKeyboard') !== false).onChange((v) => {
+          p.host.setSettings({ floorKeyboard: v });
+          refit();
+        }),
+      );
     new Setting(el)
       .setName(t('obs.feedback'))
       .setDesc(t('obs.feedbackDesc'))

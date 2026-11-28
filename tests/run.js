@@ -2715,6 +2715,121 @@ test('lp: LP 테이블은 장난감 코너 · 우클릭 장난감에서 감상 �
   assert.ok(sent.some(([ch, v]) => ch === 'pet:action' && v === 'happy'));
 });
 
+/* ── vault-pet-mobile: 바닥 위치 · 키보드 ── */
+
+// 옵시디언 화면을 흉내 낸다: 작업 영역(.workspace) 안에 창(.workspace-tabs)들
+function stageEnv({ panes, mobile = false, w = 800, h = 1200, vvH = null, settings = {} }) {
+  const R = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
+  const env = { w, h, vvH };
+  const ws = () => R(0, 0, env.w, env.h); // 창 크기를 바꾸면 작업 영역도 따라 바뀐다
+  const tabEls = panes.map((p) => ({ getBoundingClientRect: () => R(...p) }));
+  const root = { getBoundingClientRect: ws, querySelectorAll: () => tabEls };
+  const wsEl = { getBoundingClientRect: ws, querySelectorAll: () => [] };
+  const doc = {
+    querySelector: (sel) => (sel === '.workspace' ? wsEl : sel === '.workspace-split.mod-root' ? root : null),
+    body: { classList: { contains: (c) => c === 'is-mobile' && mobile } },
+    documentElement: {},
+  };
+  const win = { get innerWidth() { return env.w; }, get innerHeight() { return env.h; }, visualViewport: null };
+  Object.defineProperty(win, 'visualViewport', { get: () => (env.vvH == null ? null : { height: env.vvH }) });
+  const base = { floorMode: 'window', floorPct: 50, floorKeyboard: true, ...settings };
+  const plugin = { settings: { get: (k) => base[k] } };
+  const { PetStage } = require(path.join(src, 'plugin/stage'));
+  const stage = new PetStage(plugin, {});
+  stage.el = { style: {} };
+  return { stage, env, base, run(fn) { const d = globalThis.document, w2 = globalThis.window; globalThis.document = doc; globalThis.window = win; try { return fn(); } finally { globalThis.document = d; globalThis.window = w2; } } };
+}
+
+test('stage 바닥: window 는 작업 영역 맨 아래 (기존 동작 그대로)', () => {
+  const e = stageEnv({ panes: [[0, 0, 800, 600], [0, 600, 800, 600]] });
+  assert.strictEqual(e.run(() => e.stage.computeRect()).bottom, 1200);
+});
+
+test('stage 바닥: topPane 은 위아래로 나눈 화면에서 맨 위 창의 아래 (빨간 줄)', () => {
+  const e = stageEnv({ panes: [[0, 0, 800, 600], [0, 600, 800, 600]], settings: { floorMode: 'topPane' } });
+  const r = e.run(() => e.stage.computeRect());
+  assert.strictEqual(r.bottom, 600);
+  assert.strictEqual(r.top, 0);
+  assert.strictEqual(r.height, 600);
+});
+
+test('stage 바닥: topPane — 창 순서와 상관없고, 좌우로 나눈 창은 한 줄이고, 창이 하나면 window 와 같다', () => {
+  const swapped = stageEnv({ panes: [[0, 600, 800, 600], [0, 0, 800, 500]], settings: { floorMode: 'topPane' } });
+  assert.strictEqual(swapped.run(() => swapped.stage.computeRect()).bottom, 500);
+  const side = stageEnv({ panes: [[0, 0, 400, 1200], [400, 0, 400, 1200]], settings: { floorMode: 'topPane' } });
+  assert.strictEqual(side.run(() => side.stage.computeRect()).bottom, 1200);
+  const one = stageEnv({ panes: [[0, 0, 800, 1200]], settings: { floorMode: 'topPane' } });
+  assert.strictEqual(one.run(() => one.stage.computeRect()).bottom, 1200);
+  const none = stageEnv({ panes: [], settings: { floorMode: 'topPane' } });
+  assert.strictEqual(none.run(() => none.stage.computeRect()).bottom, 1200, '창을 못 찾으면 맨 아래');
+});
+
+test('stage 바닥: custom 은 작업 영역 높이의 %, 너무 낮아도 고양이가 설 최소 높이는 남는다', () => {
+  const e = stageEnv({ panes: [], settings: { floorMode: 'custom', floorPct: 40 } });
+  assert.strictEqual(e.run(() => e.stage.computeRect()).bottom, 480);
+  const tiny = stageEnv({ panes: [], settings: { floorMode: 'custom', floorPct: 1 } });
+  assert.ok(tiny.run(() => tiny.stage.computeRect()).height >= 80);
+});
+
+test('stage 키보드: 모바일에서 화면이 줄어도 무대 자리를 지키고, 키보드가 내려가면 다시 맞춘다', () => {
+  const e = stageEnv({ panes: [[0, 0, 800, 600], [0, 600, 800, 600]], mobile: true, settings: { floorMode: 'topPane' } });
+  e.run(() => e.stage.fit());
+  assert.strictEqual(e.stage.el.style.height, '600px');
+  // 키보드가 올라와 화면이 1200 → 700, 창들도 비율대로 줄어든다
+  e.env.h = 700;
+  e.run(() => e.stage.fit());
+  assert.strictEqual(e.stage.kbd, true);
+  assert.strictEqual(e.stage.el.style.height, '600px', '무대는 그대로');
+  assert.strictEqual(e.run(() => e.stage.rect()).bottom, 600, 'rect() 도 고정된 자리');
+  // 키보드가 내려감
+  e.env.h = 1200;
+  e.run(() => e.stage.fit());
+  assert.strictEqual(e.stage.kbd, false);
+  // 화면을 돌리면(가로 폭이 바뀌면) 고정하지 않는다
+  e.env.h = 700;
+  e.run(() => e.stage.fit());
+  assert.strictEqual(e.stage.kbd, true);
+  e.env.w = 1280;
+  e.run(() => e.stage.fit());
+  assert.strictEqual(e.stage.kbd, false, '방향이 바뀌면 다시 맞춘다');
+});
+
+test('stage 키보드: 데스크톱이거나 끄면 고정하지 않는다 · 설정을 바꾸면 강제로 다시 맞춘다', () => {
+  const desk = stageEnv({ panes: [], mobile: false });
+  desk.run(() => desk.stage.fit());
+  desk.env.h = 500;
+  desk.run(() => desk.stage.fit());
+  assert.strictEqual(desk.stage.kbd, false);
+  assert.strictEqual(desk.stage.el.style.height, '500px');
+  const off = stageEnv({ panes: [], mobile: true, settings: { floorKeyboard: false } });
+  off.run(() => off.stage.fit());
+  off.env.h = 500;
+  off.run(() => off.stage.fit());
+  assert.strictEqual(off.stage.el.style.height, '500px');
+  const e = stageEnv({ panes: [], mobile: true });
+  e.run(() => e.stage.fit());
+  e.env.h = 600;
+  e.run(() => e.stage.fit());
+  assert.strictEqual(e.stage.el.style.height, '1200px');
+  e.run(() => e.stage.fit(true));
+  assert.strictEqual(e.stage.el.style.height, '600px', 'force 는 고정을 건너뛴다');
+});
+
+test('설정: floorMode · floorPct 를 거른다', async () => {
+  const { host } = await makeHost();
+  host.setSettings({ floorMode: 'topPane', floorPct: 33 });
+  assert.strictEqual(host.settings.get('floorMode'), 'topPane');
+  assert.strictEqual(host.settings.get('floorPct'), 33);
+  host.setSettings({ floorMode: 'bogus', floorPct: 'x' });
+  assert.strictEqual(host.settings.get('floorMode'), 'topPane');
+  assert.strictEqual(host.settings.get('floorPct'), 33);
+  host.setSettings({ floorPct: 5000 });
+  assert.strictEqual(host.settings.get('floorPct'), 100);
+  host.setSettings({ floorKeyboard: 'yes' });
+  assert.strictEqual(host.settings.get('floorKeyboard'), true, '켜고 끄는 건 true/false 만');
+  assert.ok(I18N.UI.en['obs.floorTopPane'] && I18N.UI.ru['obs.floorKbd'] && I18N.UI.zh['obs.floor'] && I18N.UI.ko['obs.floorCustom']);
+});
+
 (async () => {
   let fail = 0;
   for (const t of tests) {
