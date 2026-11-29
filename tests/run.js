@@ -3155,6 +3155,82 @@ test('손글씨: 글자로 바뀌어 들어온 글도 타이핑과 똑같이 세
   assert.strictEqual(obs((text += '\n' + words(20))).dw, 20, '그다음 글은 정상');
 });
 
+/* ── vault-pet-mobile: 펜을 뗀 뒤 타이핑이 멈추기까지 ── */
+
+function typeEnv(penStopSec) {
+  const Plugin = require(path.join(src, 'plugin/main'));
+  const timers = [];
+  const calls = { hook: [], clear: 0, tick: 0 };
+  const self = {
+    typing: false,
+    typeUntil: 0,
+    lastInput: 0,
+    settings: { get: (k) => (k === 'penStopSec' ? penStopSec : undefined) },
+    host: { brain: { hook: (h) => calls.hook.push(h.name), activity() {}, clearSession: () => calls.clear++, tick: () => calls.tick++ } },
+  };
+  for (const m of ['onType', 'onPen', 'penStopMs', 'typeStop']) self[m] = Plugin.prototype[m];
+  const win = { setTimeout: (fn, ms) => { timers.push({ fn, ms }); return timers.length; }, clearTimeout() {} };
+  return {
+    self, calls, timers,
+    run(fn) { const old = globalThis.window; globalThis.window = win; try { return fn(); } finally { globalThis.window = old; } },
+    delay() { return timers[timers.length - 1].ms; },
+  };
+}
+
+test('펜 멈춤: 펜은 기본 5초, 키보드는 20초 그대로', () => {
+  withClock(5_000_000, () => {
+    const pen = typeEnv(5);
+    pen.run(() => pen.self.onPen());
+    assert.strictEqual(pen.delay(), 5000);
+    pen.run(() => pen.self.onPen());
+    assert.strictEqual(pen.delay(), 5000, '계속 쓰면 늘 마지막 획에서 5초 (쌓이지 않는다)');
+    const key = typeEnv(5);
+    key.run(() => key.self.onType());
+    assert.strictEqual(key.delay(), 20000);
+    assert.deepStrictEqual(pen.calls.hook, ['UserPromptSubmit'], '펜도 같은 타이핑 상태를 켠다');
+  });
+});
+
+test('펜 멈춤: 펜 획이 키보드의 20초를 잘라 먹지 않는다 (늦은 쪽이 이긴다)', () => {
+  withClock(5_000_000, (advance) => {
+    const e = typeEnv(5);
+    e.run(() => e.self.onType());
+    advance(3000);
+    e.run(() => e.self.onPen());
+    assert.strictEqual(e.delay(), 17000, '키보드로 정한 20초 중 남은 17초가 펜의 5초보다 길다');
+    // 멈추고 나면 다음 펜은 다시 5초
+    e.run(() => e.self.typeStop());
+    assert.strictEqual(e.self.typing, false);
+    assert.strictEqual(e.self.typeUntil, 0);
+    advance(60000);
+    e.run(() => e.self.onPen());
+    assert.strictEqual(e.delay(), 5000);
+  });
+});
+
+test('펜 멈춤: 설정값은 2~20초로 묶고, 없거나 이상하면 5초', async () => {
+  withClock(5_000_000, () => {
+    const ms = (v) => { const e = typeEnv(v); e.run(() => e.self.onPen()); return e.delay(); };
+    assert.strictEqual(ms(2), 2000);
+    assert.strictEqual(ms(12), 12000);
+    assert.strictEqual(ms(1), 2000, '너무 짧으면 2초');
+    assert.strictEqual(ms(99), 20000, '너무 길면 20초');
+    assert.strictEqual(ms(undefined), 5000);
+    assert.strictEqual(ms('x'), 5000);
+  });
+  assert.strictEqual(DEFAULT_SETTINGS.penStopSec, 5);
+  const { host } = await makeHost();
+  host.setSettings({ penStopSec: 8 });
+  assert.strictEqual(host.settings.get('penStopSec'), 8);
+  host.setSettings({ penStopSec: 500 });
+  assert.strictEqual(host.settings.get('penStopSec'), 20);
+  host.setSettings({ penStopSec: 0 });
+  assert.strictEqual(host.settings.get('penStopSec'), 2);
+  host.setSettings({ penStopSec: 'x' });
+  assert.strictEqual(host.settings.get('penStopSec'), 2, '엉뚱한 값은 무시');
+  for (const lang of ['ko', 'en', 'zh', 'ru']) for (const k of ['obs.penStop', 'obs.penStopDesc', 'wn.penstop2114.t', 'wn.penstop2114.d']) assert.ok(I18N.UI[lang][k], lang + ' ' + k);
+});
+
 (async () => {
   let fail = 0;
   for (const t of tests) {

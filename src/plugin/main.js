@@ -250,6 +250,16 @@ class KitSettingTab extends PluginSettingTab {
       .setDesc(t('obs.penTypingDesc'))
       .addToggle((tg) => tg.setValue(p.settings.get('penTyping') !== false).onChange((v) => p.host.setSettings({ penTyping: v })));
     new Setting(el)
+      .setName(t('obs.penStop'))
+      .setDesc(t('obs.penStopDesc'))
+      .addSlider((sl) =>
+        sl
+          .setLimits(2, 20, 1)
+          .setValue(p.penStopMs() / 1000)
+          .setDynamicTooltip()
+          .onChange((v) => p.host.setSettings({ penStopSec: v })),
+      );
+    new Setting(el)
       .setName(t('obs.touchBridge'))
       .setDesc(t('obs.touchBridgeDesc'))
       .addToggle((tg) =>
@@ -889,7 +899,7 @@ class KitCommitPlugin extends Plugin {
   }
 
   // 편집기에서 글을 쓰는 중 (데스크톱판에서 Claude 가 답을 쓰는 동안 = 노트북 꺼내 같이 타이핑)
-  onType() {
+  onType(stopMs = TYPE_STOP) {
     const now = Date.now();
     const brain = this.host.brain;
     if (!this.typing) {
@@ -898,19 +908,29 @@ class KitCommitPlugin extends Plugin {
       brain.hook({ name: 'UserPromptSubmit', at: now, sessionId: 'obsidian' });
     } else if (now - (this.lastType || 0) > 1000) brain.activity(now);
     this.lastType = now;
+    // 멈추는 때: 이번 사건이 정한 때와 이미 정해 둔 때 중 늦은 쪽 (키보드 20초가 펜 5초에 잘리지 않게)
+    const until = Math.max(now + stopMs, this.typeUntil > now ? this.typeUntil : 0);
+    this.typeUntil = until;
     window.clearTimeout(this.stopTimer);
-    this.stopTimer = window.setTimeout(() => this.typeStop(), TYPE_STOP);
+    this.stopTimer = window.setTimeout(() => this.typeStop(), until - now);
   }
 
   // 펜으로 그림판에 글씨를 쓰는 중 (vault-pet-mobile). 손으로 쓰는 동안 타이핑과 같은 모션이고, 졸지 않는다
   onPen() {
     this.lastInput = Date.now();
-    this.onType();
+    this.onType(this.penStopMs());
+  }
+
+  // 펜을 뗀 뒤 타이핑 모션이 멈추기까지 (ms). 손글씨는 줄 사이 쉬는 틈이 짧아서 키보드(20초)보다 훨씬 짧게 쓴다
+  penStopMs() {
+    const n = Number(this.settings && this.settings.get('penStopSec'));
+    return Math.max(2, Math.min(20, Number.isFinite(n) && n > 0 ? n : 5)) * 1000;
   }
 
   // 한 차례 쓰기를 마쳤다. 오래 썼으면 '다 썼다' 모션 (데스크톱판의 Stop hook)
   typeStop() {
     this.typing = false;
+    this.typeUntil = 0;
     const brain = this.host.brain;
     const long = this.lastType - this.typeStart >= BURST_DONE;
     if (long) brain.hook({ name: 'Stop', at: Date.now(), sessionId: 'obsidian' });

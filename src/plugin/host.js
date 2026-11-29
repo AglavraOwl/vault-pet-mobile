@@ -2050,6 +2050,11 @@ class KitHost {
     if ('petName' in allowed) allowed.petName = String(allowed.petName).trim().slice(0, 12) || DEFAULT_SETTINGS.petName;
     if ('language' in allowed && !LANGS.includes(allowed.language)) delete allowed.language;
     if ('personality' in allowed && !PERSONAS.includes(allowed.personality)) delete allowed.personality;
+    if ('penStopSec' in allowed) {
+      const n = Number(allowed.penStopSec);
+      if (Number.isFinite(n)) allowed.penStopSec = Math.max(2, Math.min(20, Math.round(n)));
+      else delete allowed.penStopSec;
+    }
     if ('floorMode' in allowed && !['window', 'topPane', 'custom'].includes(allowed.floorMode)) delete allowed.floorMode;
     if ('floorPct' in allowed) {
       const n = Number(allowed.floorPct);
