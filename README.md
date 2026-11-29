@@ -1,7 +1,9 @@
+> **Work in progress.** This is a version I am developing for my own tablet, so it can be unreliable.
+>
 > **Vault Pet Mobile** is an unofficial fork of [Vault Pet](https://github.com/elliott-json-park/obsidian-vault-pet) by Elliott Park (MIT). It is *not* affiliated with the original author, and the upstream project treats mobile as out of scope.
 >
 > What differs from upstream:
-> - Runs on mobile and tablets (`isDesktopOnly` is `false`). Tapping the cat with a stylus works; finger drags are untested.
+> - Runs on mobile and tablets (`isDesktopOnly` is `false`). Touch and stylus work on the cat: tap to pet, double-tap to open the house, long-press for its menu, drag to pick it up (a small touch bridge, can be turned off in settings).
 > - **Settings → Vault Pet Mobile → Floor position**: bottom of the workspace (as upstream), bottom of the top pane (for a screen split top/bottom, so the cat stays out of the pane you write in), or a custom height.
 > - **Stay put when the keyboard opens**: on mobile, the cat keeps its place instead of riding up when the on-screen keyboard shrinks the window.
 > - Plugin id is `vault-pet-mobile`, so it installs next to the original without sharing its data.

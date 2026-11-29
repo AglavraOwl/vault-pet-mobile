@@ -174,6 +174,7 @@ class KitSettingTab extends PluginSettingTab {
     const el = this.containerEl;
     el.empty();
     el.createEl('p', { text: t('obs.settingsIntro'), cls: 'setting-item-description' });
+    el.createEl('p', { text: t('obs.wipNotice'), cls: 'setting-item-description kitcommit-wip' }); // vault-pet-mobile: 진행 중인 개인 버전 안내
     new Setting(el)
       .setName(t('obs.openHouse'))
       .setDesc(t('obs.openHouseDesc'))
@@ -243,6 +244,16 @@ class KitSettingTab extends PluginSettingTab {
             }),
         );
     }
+    new Setting(el)
+      .setName(t('obs.touchBridge'))
+      .setDesc(t('obs.touchBridgeDesc'))
+      .addToggle((tg) =>
+        tg.setValue(p.settings.get('touchBridge') !== false).onChange((v) => {
+          p.host.setSettings({ touchBridge: v });
+          if (p.stage) p.stage.setInteractive(false);
+          refit();
+        }),
+      );
     new Setting(el)
       .setName(t('obs.floorKbd'))
       .setDesc(t('obs.floorKbdDesc'))

@@ -2985,6 +2985,9 @@ window.addEventListener('contextmenu', (e) => {
   if (isOverPet(e) || isOverBubble(e)) pet.context();
 });
 
+// vault-pet-mobile: 옵시디언 쪽 터치 다리(plugin/touch.js)가 '이 자리가 고양이 · 말풍선 · 물건인가' 를 묻는 데 쓴다
+window.__kcHit = (x, y) => hoverTest({ clientX: x, clientY: y });
+
 applyScale();
 resizeField();
 loop();

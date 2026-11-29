@@ -3372,7 +3372,8 @@ const TABS = {
         </div>
       </div>
 
-      <p class="muted" style="font-size:11px;text-align:center;margin:18px 0 4px">${t('set.disclaimer')}</p>`;
+      <p class="muted" style="font-size:11px;text-align:center;margin:18px 0 4px"><b>${t('obs.wipNotice')}</b></p>
+      <p class="muted" style="font-size:11px;text-align:center;margin:4px 0 4px">${t('set.disclaimer')}</p>`;
   },
 };
 

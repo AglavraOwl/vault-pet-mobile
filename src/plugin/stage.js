@@ -5,6 +5,7 @@
 // 여기서는 iframe 을 pointer-events: none 으로 두고, 옵시디언 쪽에서 받은 mousemove 를 iframe 안으로 흘려 넣는다.
 // 고양이·말풍선·장난감 위에 올라가면 펫 창이 hover(true) 를 보내고, 그때만 iframe 이 마우스를 받는다.
 const { KitFrame } = require('./frame');
+const { TouchBridge } = require('./touch');
 
 // 고양이가 걸을 가로 폭이 이보다 좁아지면 (사이드바를 아주 넓힌 때) 예전처럼 작업 영역 전체를 쓴다
 const MIN_LANE = 240;
@@ -18,6 +19,7 @@ class PetStage {
     this.hidden = false;
     this.interactive = false;
     this.mouse = null; // 마지막 마우스 자리 (옵시디언 창 좌표)
+    this.touch = new TouchBridge(this); // vault-pet-mobile: 터치 · 펜 → 마우스 사건 (plugin/touch.js)
     this.lastRect = null; // vault-pet-mobile: 마지막으로 적용한 무대 자리 (키보드가 올라와 있는 동안 이 자리를 지킨다)
     this.stable = null; // 키보드가 없을 때의 화면 크기 { w, h }
     this.kbd = false; // 소프트 키보드가 올라와 있다
@@ -44,6 +46,11 @@ class PetStage {
     // 옵시디언 위에서 움직인 마우스를 펫 창으로 흘려 넣는다 (펫 창이 마우스를 안 받는 동안만)
     on(doc, 'mousemove', (e) => this.forward(e), { capture: true, passive: true });
     on(doc.documentElement, 'mouseleave', () => this.leave(), { passive: true });
+    // 터치 · 펜: 고양이 위에서 시작한 것만 삼켜서 펫 창에 마우스 사건으로 넘긴다 (끌기 · 길게 누르기 · 더블탭). preventDefault 를 쓰려면 passive: false
+    on(doc, 'touchstart', (e) => this.touch.start(e), { capture: true, passive: false });
+    on(doc, 'touchmove', (e) => this.touch.move(e), { capture: true, passive: false });
+    on(doc, 'touchend', (e) => this.touch.end(e, false), { capture: true, passive: false });
+    on(doc, 'touchcancel', (e) => this.touch.end(e, true), { capture: true, passive: false });
     on(window, 'blur', () => this.leave());
     // 펫 창이 직접 받는 마우스 (고양이 위). 우클릭 메뉴를 띄울 자리를 기억한다
     const fw = frame.win;
@@ -91,6 +98,7 @@ class PetStage {
   }
 
   unmount() {
+    this.touch.reset();
     for (const f of this.cleanup) f();
     this.cleanup = [];
     this.host.detachPet();
@@ -255,9 +263,14 @@ class PetStage {
     }
   }
 
+  // 모바일에서 다리가 켜져 있으면 펫 창은 늘 클릭 통과다. 펫 창이 터치를 직접 받으면 다리를 거치지 않아 끌기가 안 된다
+  touchOnly() {
+    return document.body.classList.contains('is-mobile') && this.touch.enabled();
+  }
+
   setInteractive(v) {
-    this.interactive = !!v;
-    if (this.frame && this.frame.iframe) this.frame.iframe.style.pointerEvents = v ? 'auto' : 'none';
+    this.interactive = !!v && !this.touchOnly();
+    if (this.frame && this.frame.iframe) this.frame.iframe.style.pointerEvents = this.interactive ? 'auto' : 'none';
   }
 
   setHidden(v) {

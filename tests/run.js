@@ -2830,6 +2830,182 @@ test('설정: floorMode · floorPct 를 거른다', async () => {
   assert.ok(I18N.UI.en['obs.floorTopPane'] && I18N.UI.ru['obs.floorKbd'] && I18N.UI.zh['obs.floor'] && I18N.UI.ko['obs.floorCustom']);
 });
 
+/* ── vault-pet-mobile: 터치 · 펜 다리 ── */
+
+function bridgeEnv({ hit = true, settings = {}, rect = { left: 100, top: 200, right: 900, bottom: 800 } } = {}) {
+  const log = [];
+  const mk = (name) => ({ name, dispatchEvent: (ev) => { log.push({ type: ev.type, on: name, x: ev.clientX, y: ev.clientY, sx: ev.screenX, button: ev.button, buttons: ev.buttons }); return true; }, tagName: 'DIV' });
+  const doc = mk('document');
+  const canvas = mk('canvas');
+  const bubble = mk('bubble');
+  doc.getElementById = (id) => (id === 'pet' ? canvas : null);
+  doc.body = mk('body');
+  doc.documentElement = mk('html');
+  const env = { under: canvas };
+  doc.elementFromPoint = () => env.under;
+  class MouseEvent { constructor(type, o) { this.type = type; Object.assign(this, o); } }
+  const W = { MouseEvent, document: doc, __kcHit: (x, y) => { env.lastHit = [x, y]; return typeof hit === 'function' ? hit(x, y) : hit; } };
+  const timers = [];
+  const win = { setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout: (id) => { timers[id - 1] = null; }, navigator: {} };
+  const base = { touchBridge: true, ...settings };
+  const stage = { plugin: { settings: { get: (k) => base[k] } }, frame: { win: W }, hidden: false, mouse: null, rect: () => rect };
+  const { TouchBridge } = require(path.join(src, 'plugin/touch'));
+  const b = new TouchBridge(stage);
+  const T = (x, y, id = 1) => ({ identifier: id, clientX: x, clientY: y, screenX: x + 5, screenY: y + 7 });
+  const ev = (...ts) => ({ touches: ts, changedTouches: ts, cancelable: true, prevented: false, stopped: false, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } });
+  return {
+    b, log, env, stage, bubble, canvas, ev, T,
+    run(fn) { const old = globalThis.window; globalThis.window = win; try { return fn(); } finally { globalThis.window = old; } },
+    fireTimers() { for (const t of timers.splice(0)) if (t) t(); },
+  };
+}
+const types = (log) => log.map((l) => l.type).join(',');
+
+test('touch 다리: 고양이가 아닌 곳은 건드리지 않는다 · 끄면 · 손가락 둘이면 · 무대 밖이면', () => {
+  const miss = bridgeEnv({ hit: false });
+  const e = miss.ev(miss.T(300, 400));
+  miss.run(() => miss.b.start(e));
+  assert.ok(!e.prevented && !e.stopped, '노트 스크롤 · 글쓰기는 그대로');
+  assert.strictEqual(miss.log.length, 0);
+  assert.strictEqual(miss.b.tp, null);
+  const off = bridgeEnv({ settings: { touchBridge: false } });
+  const e2 = off.ev(off.T(300, 400));
+  off.run(() => off.b.start(e2));
+  assert.ok(!e2.prevented && off.log.length === 0);
+  const two = bridgeEnv();
+  const e3 = two.ev(two.T(300, 400, 1), two.T(350, 420, 2));
+  two.run(() => two.b.start(e3));
+  assert.ok(!e3.prevented && two.log.length === 0, '두 손가락(확대 등)은 지나간다');
+  const out = bridgeEnv();
+  const e4 = out.ev(out.T(50, 400));
+  out.run(() => out.b.start(e4));
+  assert.ok(!e4.prevented && out.log.length === 0, '무대 밖');
+});
+
+test('touch 다리: 톡 = mousedown → mouseup → click, 삼키고, 좌표는 무대 기준', () => {
+  const t = bridgeEnv();
+  const down = t.ev(t.T(300, 400));
+  t.run(() => t.b.start(down));
+  assert.ok(down.prevented && down.stopped, '터치를 삼킨다 (스크롤 · 커서 이동 막기)');
+  assert.deepStrictEqual(t.env.lastHit, [200, 200], '무대 왼쪽 위(100, 200)를 뺀 좌표로 묻는다');
+  t.run(() => t.b.end(t.ev(t.T(300, 400)), false));
+  assert.strictEqual(types(t.log), 'mousemove,mousedown,mouseup,click');
+  const md = t.log.find((l) => l.type === 'mousedown');
+  assert.deepStrictEqual([md.x, md.y, md.buttons, md.button, md.on], [200, 200, 1, 0, 'canvas']);
+  assert.strictEqual(t.log.find((l) => l.type === 'mouseup').buttons, 0);
+  assert.strictEqual(t.b.tp, null);
+});
+
+test('touch 다리: 두 번 톡 = dblclick (하우스 열기), 너무 멀면 아니다', () => {
+  const t = bridgeEnv();
+  const tap = (x, y) => { t.run(() => t.b.start(t.ev(t.T(x, y)))); t.run(() => t.b.end(t.ev(t.T(x, y)), false)); };
+  tap(300, 400);
+  assert.ok(!types(t.log).includes('dblclick'));
+  tap(305, 402);
+  assert.ok(types(t.log).endsWith('click,dblclick'));
+  assert.strictEqual(t.log[t.log.length - 1].on, 'canvas');
+  t.log.length = 0;
+  tap(300, 400);
+  assert.ok(!types(t.log).includes('dblclick'), '세 번째 톡은 새로 시작');
+  const far = bridgeEnv();
+  const tap2 = (x, y) => { far.run(() => far.b.start(far.ev(far.T(x, y)))); far.run(() => far.b.end(far.ev(far.T(x, y)), false)); };
+  tap2(300, 400);
+  tap2(700, 600);
+  assert.ok(!types(far.log).includes('dblclick'));
+});
+
+test('touch 다리: 끌기 — 떨림(10px 안)은 톡이고, 넘으면 mousemove(buttons 1)로 끌고, 놓으면 mouseup 만 (click 없음)', () => {
+  const t = bridgeEnv();
+  t.run(() => t.b.start(t.ev(t.T(300, 400))));
+  const m1 = t.ev(t.T(304, 403));
+  t.run(() => t.b.move(m1));
+  assert.ok(m1.prevented, '움직임도 삼킨다 (화면이 스크롤되지 않게)');
+  assert.strictEqual(types(t.log), 'mousemove,mousedown', '아직 끌기가 아니다');
+  t.run(() => t.b.move(t.ev(t.T(340, 360))));
+  t.run(() => t.b.move(t.ev(t.T(420, 300))));
+  const moves = t.log.filter((l) => l.type === 'mousemove');
+  assert.strictEqual(moves.length, 3, '시작 때 1 + 끌기 2');
+  assert.deepStrictEqual([moves[2].x, moves[2].y, moves[2].buttons], [320, 100, 1]);
+  const down = t.log.find((l) => l.type === 'mousedown');
+  assert.ok(Math.abs(moves[1].sx - down.sx) > 4, '펫 코드의 끌기 문턱(화면 좌표 4px)을 넘는다');
+  t.run(() => t.b.end(t.ev(t.T(420, 300)), false));
+  assert.strictEqual(types(t.log), 'mousemove,mousedown,mousemove,mousemove,mouseup');
+  const up = t.log[t.log.length - 1];
+  assert.deepStrictEqual([up.x, up.y], [320, 100], '놓은 자리');
+  assert.strictEqual(t.b.lastTap, null, '끌고 난 뒤는 더블탭 짝이 아니다');
+});
+
+test('touch 다리: 길게 누르기 = contextmenu (메뉴), 놓을 때 쓰다듬기가 안 되게 오른쪽 버튼으로 뗀다', () => {
+  const t = bridgeEnv();
+  t.run(() => t.b.start(t.ev(t.T(300, 400))));
+  t.run(() => t.fireTimers());
+  assert.strictEqual(types(t.log), 'mousemove,mousedown,contextmenu');
+  assert.strictEqual(t.log[2].button, 2);
+  t.run(() => t.b.move(t.ev(t.T(380, 400))));
+  assert.strictEqual(types(t.log), 'mousemove,mousedown,contextmenu', '메뉴가 뜬 뒤에는 끌기로 번지지 않는다');
+  t.run(() => t.b.end(t.ev(t.T(380, 400)), false));
+  const up = t.log[t.log.length - 1];
+  assert.strictEqual(up.type, 'mouseup');
+  assert.strictEqual(up.button, 2);
+  assert.ok(!types(t.log).includes('click'));
+  const d = bridgeEnv();
+  d.run(() => d.b.start(d.ev(d.T(300, 400))));
+  d.run(() => d.b.move(d.ev(d.T(360, 400))));
+  d.run(() => d.fireTimers());
+  assert.ok(!types(d.log).includes('contextmenu'), '끌기를 시작하면 길게 누르기는 취소');
+});
+
+test('touch 다리: 말풍선 같은 요소는 그 요소가 받고, 터치가 취소되면 놓기만 하고, 다른 손가락은 무시한다', () => {
+  const t = bridgeEnv();
+  t.env.under = t.bubble;
+  t.run(() => t.b.start(t.ev(t.T(300, 400))));
+  t.run(() => t.b.end(t.ev(t.T(300, 400)), false));
+  assert.strictEqual(t.log.find((l) => l.type === 'mousedown').on, 'bubble');
+  assert.strictEqual(t.log.find((l) => l.type === 'click').on, 'bubble');
+  const c = bridgeEnv();
+  c.run(() => c.b.start(c.ev(c.T(300, 400))));
+  c.run(() => c.b.end(c.ev(c.T(300, 400)), true));
+  assert.strictEqual(types(c.log), 'mousemove,mousedown,mouseup', 'touchcancel 은 click 없이 놓기만');
+  const o = bridgeEnv();
+  o.run(() => o.b.start(o.ev(o.T(300, 400, 1))));
+  o.run(() => o.b.end(o.ev(o.T(500, 500, 2)), false));
+  assert.ok(o.b.tp, '내 손가락이 아니다');
+  o.run(() => o.b.reset());
+  assert.strictEqual(o.b.tp, null);
+  assert.strictEqual(o.log[o.log.length - 1].type, 'mouseup', '무대를 닫을 때 누르던 것을 놓는다');
+});
+
+test('stage 터치: 모바일에서 다리가 켜져 있으면 펫 창은 늘 클릭 통과 (터치가 다리를 거치게)', () => {
+  const mk = (mobile, bridge) => {
+    const e = stageEnv({ panes: [], mobile, settings: { touchBridge: bridge } });
+    e.stage.frame = { iframe: { style: {} }, win: {} };
+    return e;
+  };
+  const a = mk(true, true);
+  a.run(() => a.stage.setInteractive(true));
+  assert.strictEqual(a.stage.frame.iframe.style.pointerEvents, 'none');
+  assert.strictEqual(a.stage.interactive, false);
+  const b = mk(true, false);
+  b.run(() => b.stage.setInteractive(true));
+  assert.strictEqual(b.stage.frame.iframe.style.pointerEvents, 'auto', '다리를 끄면 예전 방식');
+  const c = mk(false, true);
+  c.run(() => c.stage.setInteractive(true));
+  assert.strictEqual(c.stage.frame.iframe.style.pointerEvents, 'auto', '데스크톱은 그대로');
+});
+
+test('설정 · 글: touchBridge 는 true/false 만, 진행 중 안내와 토글 글이 네 언어에 있다', async () => {
+  const { host } = await makeHost();
+  assert.strictEqual(host.settings.get('touchBridge'), true);
+  host.setSettings({ touchBridge: false });
+  assert.strictEqual(host.settings.get('touchBridge'), false);
+  host.setSettings({ touchBridge: 'no' });
+  assert.strictEqual(host.settings.get('touchBridge'), false, '켜고 끄는 건 true/false 만');
+  for (const lang of ['ko', 'en', 'zh', 'ru']) for (const k of ['obs.touchBridge', 'obs.touchBridgeDesc', 'obs.wipNotice']) assert.ok(I18N.UI[lang][k], lang + ' ' + k);
+  assert.ok(/unreliable/i.test(I18N.UI.en['obs.wipNotice']));
+  const pet = require('fs').readFileSync(path.join(src, 'kit/pet.js'), 'utf8');
+  assert.ok(pet.includes('window.__kcHit'), '다리가 묻는 함수가 펫 코드에 있다');
+});
+
 (async () => {
   let fail = 0;
   for (const t of tests) {

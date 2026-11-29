@@ -1,5 +1,5 @@
 /*
- * Vault Pet 2.11.1 — Obsidian plugin (built 2026-11-28)
+ * Vault Pet 2.11.2 — Obsidian plugin (built 2026-11-29)
  * 옵시디언에 글을 쓸수록 자라는 도트 고양이. 소스: src/ (node scripts/build.js 로 이 파일을 만든다)
  * 비공식 팬메이드. Anthropic 과 관련이 없습니다.
  */
@@ -8403,6 +8403,7 @@ class KitSettingTab extends PluginSettingTab {
     const el = this.containerEl;
     el.empty();
     el.createEl('p', { text: t('obs.settingsIntro'), cls: 'setting-item-description' });
+    el.createEl('p', { text: t('obs.wipNotice'), cls: 'setting-item-description kitcommit-wip' }); // vault-pet-mobile: 진행 중인 개인 버전 안내
     new Setting(el)
       .setName(t('obs.openHouse'))
       .setDesc(t('obs.openHouseDesc'))
@@ -8472,6 +8473,16 @@ class KitSettingTab extends PluginSettingTab {
             }),
         );
     }
+    new Setting(el)
+      .setName(t('obs.touchBridge'))
+      .setDesc(t('obs.touchBridgeDesc'))
+      .addToggle((tg) =>
+        tg.setValue(p.settings.get('touchBridge') !== false).onChange((v) => {
+          p.host.setSettings({ touchBridge: v });
+          if (p.stage) p.stage.setInteractive(false);
+          refit();
+        }),
+      );
     new Setting(el)
       .setName(t('obs.floorKbd'))
       .setDesc(t('obs.floorKbdDesc'))
@@ -9702,6 +9713,7 @@ __defs["plugin/stage"] = function (module, exports, require) {
 // 여기서는 iframe 을 pointer-events: none 으로 두고, 옵시디언 쪽에서 받은 mousemove 를 iframe 안으로 흘려 넣는다.
 // 고양이·말풍선·장난감 위에 올라가면 펫 창이 hover(true) 를 보내고, 그때만 iframe 이 마우스를 받는다.
 const { KitFrame } = require('./frame');
+const { TouchBridge } = require('./touch');
 
 // 고양이가 걸을 가로 폭이 이보다 좁아지면 (사이드바를 아주 넓힌 때) 예전처럼 작업 영역 전체를 쓴다
 const MIN_LANE = 240;
@@ -9715,6 +9727,7 @@ class PetStage {
     this.hidden = false;
     this.interactive = false;
     this.mouse = null; // 마지막 마우스 자리 (옵시디언 창 좌표)
+    this.touch = new TouchBridge(this); // vault-pet-mobile: 터치 · 펜 → 마우스 사건 (plugin/touch.js)
     this.lastRect = null; // vault-pet-mobile: 마지막으로 적용한 무대 자리 (키보드가 올라와 있는 동안 이 자리를 지킨다)
     this.stable = null; // 키보드가 없을 때의 화면 크기 { w, h }
     this.kbd = false; // 소프트 키보드가 올라와 있다
@@ -9741,6 +9754,11 @@ class PetStage {
     // 옵시디언 위에서 움직인 마우스를 펫 창으로 흘려 넣는다 (펫 창이 마우스를 안 받는 동안만)
     on(doc, 'mousemove', (e) => this.forward(e), { capture: true, passive: true });
     on(doc.documentElement, 'mouseleave', () => this.leave(), { passive: true });
+    // 터치 · 펜: 고양이 위에서 시작한 것만 삼켜서 펫 창에 마우스 사건으로 넘긴다 (끌기 · 길게 누르기 · 더블탭). preventDefault 를 쓰려면 passive: false
+    on(doc, 'touchstart', (e) => this.touch.start(e), { capture: true, passive: false });
+    on(doc, 'touchmove', (e) => this.touch.move(e), { capture: true, passive: false });
+    on(doc, 'touchend', (e) => this.touch.end(e, false), { capture: true, passive: false });
+    on(doc, 'touchcancel', (e) => this.touch.end(e, true), { capture: true, passive: false });
     on(window, 'blur', () => this.leave());
     // 펫 창이 직접 받는 마우스 (고양이 위). 우클릭 메뉴를 띄울 자리를 기억한다
     const fw = frame.win;
@@ -9788,6 +9806,7 @@ class PetStage {
   }
 
   unmount() {
+    this.touch.reset();
     for (const f of this.cleanup) f();
     this.cleanup = [];
     this.host.detachPet();
@@ -9952,9 +9971,14 @@ class PetStage {
     }
   }
 
+  // 모바일에서 다리가 켜져 있으면 펫 창은 늘 클릭 통과다. 펫 창이 터치를 직접 받으면 다리를 거치지 않아 끌기가 안 된다
+  touchOnly() {
+    return document.body.classList.contains('is-mobile') && this.touch.enabled();
+  }
+
   setInteractive(v) {
-    this.interactive = !!v;
-    if (this.frame && this.frame.iframe) this.frame.iframe.style.pointerEvents = v ? 'auto' : 'none';
+    this.interactive = !!v && !this.touchOnly();
+    if (this.frame && this.frame.iframe) this.frame.iframe.style.pointerEvents = this.interactive ? 'auto' : 'none';
   }
 
   setHidden(v) {
@@ -10028,6 +10052,7 @@ const DEFAULT_SETTINGS = {
   // vault-pet-mobile: 고양이 바닥(무대 아랫변). 'window' = 작업 영역 맨 아래(기본) | 'topPane' = 맨 위 창의 아랫변 | 'custom' = 작업 영역 높이의 floorPct %
   floorMode: 'window',
   floorPct: 50, // floorMode 가 'custom' 일 때 바닥 높이 (위에서부터 %)
+  touchBridge: true, // 터치 · 펜으로 고양이 끌기 · 길게 누르기 · 더블탭 (plugin/touch.js). 끄면 브라우저가 보내 주는 마우스 사건만 쓴다
   floorKeyboard: true, // 소프트 키보드가 올라오면 무대 크기를 고정한다 (모바일)
 
   tugLevel: 'mid',
@@ -10463,6 +10488,193 @@ class SyncBook {
 }
 
 module.exports = { SyncBook, mergeData, sharedOf, same, DEVICE_SETTINGS, DEVICE_STATE, TIMED_STATE };
+
+};
+
+__defs["plugin/touch"] = function (module, exports, require) {
+'use strict';
+// vault-pet-mobile: 터치 · 펜 → 펫 창의 마우스 사건 다리.
+//
+// 왜 필요한가: 고양이 끌기 · 쓰다듬기 · 더블클릭 · 우클릭은 전부 mousedown / mousemove / mouseup / dblclick / contextmenu 로 만들어져 있다.
+// 안드로이드 웹뷰는 손가락 · 펜을 끌면 마우스 사건을 보내지 않고 화면을 스크롤하는 동작(pan)으로 가져간다. 그래서 톡 · 길게 누르기는 되는데 끌기는 안 됐다.
+// 펫 무대(iframe)는 pointer-events: none 이라 옵시디언 쪽 문서가 터치를 받는다. 여기서 touchstart 를 먼저 보고:
+//   - 고양이 · 말풍선 · 바닥 물건 위에서 시작했으면 삼켜서(preventDefault) 노트가 스크롤되거나 커서가 옮겨 가지 않게 하고,
+//   - 같은 순서로 마우스 사건을 펫 창 안에 흘려 넣는다. 펫 코드(src/kit/pet.js)는 그대로 쓴다.
+// 그 밖의 자리는 건드리지 않는다 (노트 스크롤 · 글쓰기는 그대로).
+
+const SLOP = 10; // px. 이 안에서 움직이면 아직 '톡'이다 (손가락 떨림). 넘으면 끌기
+const LONG_MS = 500; // 이만큼 가만히 누르고 있으면 우클릭 메뉴
+const DBL_MS = 320; // 두 번 톡 사이 (더블클릭 = 하우스 열기)
+const DBL_PX = 40;
+
+class TouchBridge {
+  constructor(stage) {
+    this.stage = stage;
+    this.tp = null; // 지금 누르고 있는 터치
+    this.lastTap = null; // 방금 전 톡 { t, x, y }
+  }
+
+  enabled() {
+    const s = this.stage.plugin && this.stage.plugin.settings;
+    return !s || s.get('touchBridge') !== false;
+  }
+
+  frameWin() {
+    const st = this.stage;
+    return st.frame && st.frame.win && !st.hidden ? st.frame.win : null;
+  }
+
+  find(list, id) {
+    for (let i = 0; i < list.length; i++) if (list[i].identifier === id) return list[i];
+    return null;
+  }
+
+  // 펫 창 안에서 사건을 받을 요소. 말풍선 · 친구 카드처럼 자기 요소가 있으면 그것, 아니면 고양이 캔버스
+  targetAt(W, x, y) {
+    const d = W.document;
+    const canvas = d.getElementById('pet');
+    const el = d.elementFromPoint(x, y);
+    if (!el || el === d.body || el === d.documentElement || el.id === 'field' || el.id === 'pet') return canvas || d.body;
+    return el;
+  }
+
+  fire(W, type, tp, buttons, target, button = 0) {
+    try {
+      target.dispatchEvent(
+        new W.MouseEvent(type, {
+          bubbles: true,
+          cancelable: true,
+          view: W,
+          clientX: tp.x,
+          clientY: tp.y,
+          screenX: tp.sx,
+          screenY: tp.sy,
+          button,
+          buttons,
+          detail: type === 'dblclick' ? 2 : 1,
+        }),
+      );
+    } catch {
+      // 펫 창이 막 닫히는 중
+    }
+  }
+
+  start(e) {
+    if (!this.enabled() || this.tp || !e.touches || e.touches.length !== 1) return;
+    const W = this.frameWin();
+    if (!W || typeof W.__kcHit !== 'function') return;
+    const t = e.changedTouches[0];
+    const r = this.stage.rect();
+    if (t.clientX < r.left || t.clientX >= r.right || t.clientY < r.top || t.clientY >= r.bottom) return;
+    const x = t.clientX - r.left;
+    const y = t.clientY - r.top;
+    let hit = false;
+    try {
+      hit = !!W.__kcHit(x, y);
+    } catch {
+      return;
+    }
+    if (!hit) return; // 고양이가 아닌 곳: 옵시디언이 그대로 받는다
+    if (e.cancelable) e.preventDefault();
+    e.stopPropagation();
+    this.stage.mouse = { x: t.clientX, y: t.clientY };
+    const tp = {
+      id: t.identifier,
+      x0: t.clientX,
+      y0: t.clientY,
+      x,
+      y,
+      sx: t.screenX,
+      sy: t.screenY,
+      moved: false,
+      long: false,
+      target: this.targetAt(W, x, y),
+      timer: window.setTimeout(() => this.longPress(), LONG_MS),
+    };
+    this.tp = tp;
+    this.fire(W, 'mousemove', tp, 0, W.document);
+    this.fire(W, 'mousedown', tp, 1, tp.target);
+  }
+
+  move(e) {
+    const tp = this.tp;
+    if (!tp) return;
+    const t = this.find(e.changedTouches, tp.id);
+    if (!t) return;
+    if (e.cancelable) e.preventDefault();
+    e.stopPropagation();
+    if (tp.long) return; // 메뉴가 떴다
+    if (!tp.moved && Math.hypot(t.clientX - tp.x0, t.clientY - tp.y0) < SLOP) return;
+    const W = this.frameWin();
+    if (!W) return this.reset();
+    tp.moved = true;
+    window.clearTimeout(tp.timer);
+    const r = this.stage.rect();
+    Object.assign(tp, { x: t.clientX - r.left, y: t.clientY - r.top, sx: t.screenX, sy: t.screenY });
+    this.stage.mouse = { x: t.clientX, y: t.clientY };
+    this.fire(W, 'mousemove', tp, 1, W.document);
+  }
+
+  end(e, cancelled) {
+    const tp = this.tp;
+    if (!tp) return;
+    const t = this.find(e.changedTouches, tp.id);
+    if (!t) return;
+    if (e.cancelable) e.preventDefault(); // 이 손가락이 만드는 click 이 아래 노트나 메뉴를 누르지 않게
+    e.stopPropagation();
+    window.clearTimeout(tp.timer);
+    this.tp = null;
+    const W = this.frameWin();
+    if (!W) return;
+    if (tp.moved) {
+      const r = this.stage.rect();
+      Object.assign(tp, { x: t.clientX - r.left, y: t.clientY - r.top, sx: t.screenX, sy: t.screenY });
+    }
+    // 길게 눌러 메뉴를 띄웠으면 놓을 때 쓰다듬기가 되지 않게 오른쪽 버튼으로 뗀다 (pet.js 는 왼쪽 버튼 mouseup 만 쓰다듬는다)
+    this.fire(W, 'mouseup', tp, 0, W.document, tp.long ? 2 : 0);
+    if (cancelled || tp.moved || tp.long) {
+      this.lastTap = null;
+      return;
+    }
+    // 톡: click (말풍선 · 버튼) 과, 두 번 연달아면 dblclick (하우스 열기)
+    this.fire(W, 'click', tp, 0, tp.target);
+    if (/^(INPUT|TEXTAREA|SELECT)$/.test(tp.target.tagName || '') && tp.target.focus) tp.target.focus(); // 친구 카드의 글자 칸
+    const now = Date.now();
+    const prev = this.lastTap;
+    if (prev && now - prev.t <= DBL_MS && Math.hypot(prev.x - tp.x, prev.y - tp.y) <= DBL_PX) {
+      this.lastTap = null;
+      this.fire(W, 'dblclick', tp, 0, W.document.getElementById('pet') || tp.target);
+    } else {
+      this.lastTap = { t: now, x: tp.x, y: tp.y };
+    }
+  }
+
+  longPress() {
+    const tp = this.tp;
+    const W = this.frameWin();
+    if (!tp || !W || tp.moved) return;
+    tp.long = true;
+    this.fire(W, 'contextmenu', tp, 0, tp.target, 2);
+    try {
+      if (window.navigator && window.navigator.vibrate) window.navigator.vibrate(15);
+    } catch {
+      // 진동을 못 쓰는 기기
+    }
+  }
+
+  // 무대를 닫을 때: 누르고 있던 것을 놓고 타이머를 치운다
+  reset() {
+    if (this.tp) {
+      window.clearTimeout(this.tp.timer);
+      const W = this.frameWin();
+      if (W) this.fire(W, 'mouseup', this.tp, 0, W.document);
+    }
+    this.tp = null;
+    this.lastTap = null;
+  }
+}
+
+module.exports = { TouchBridge, SLOP, LONG_MS, DBL_MS };
 
 };
 
@@ -21534,6 +21746,9 @@ __defs["kit/i18n"] = function (module, exports, require) {
       'obs.floorPct': "바닥 높이 (위에서부터 %)",
       'obs.floorKbd': "키보드가 올라와도 제자리",
       'obs.floorKbdDesc': "소프트 키보드가 올라와 화면이 줄어도 고양이가 따라 올라오지 않는다.",
+      'obs.touchBridge': "터치·펜으로 고양이 끌기",
+      'obs.touchBridgeDesc': "고양이를 손가락이나 펜으로 끌어 올리고, 길게 눌러 메뉴를 열고, 두 번 톡 쳐서 하우스를 연다. 끄면 브라우저가 보내 주는 톡 · 길게 누르기만 된다.",
+      'obs.wipNotice': "이 플러그인은 태블릿에서 쓰려고 만들고 있는 비공식 버전이라 아직 불안정할 수 있어요.",
       'obs.petOffTitle': '고양이가 화면에서 쉬는 중이에요',
       'obs.petOffDesc': '다시 켜면 작업 영역 바닥에서 같이 써요.',
       'obs.petOn': '다시 켜기',
@@ -21702,6 +21917,9 @@ __defs["kit/i18n"] = function (module, exports, require) {
       'obs.floorPct': "Floor height (% from the top)",
       'obs.floorKbd': "Stay put when the keyboard opens",
       'obs.floorKbdDesc': "When the on-screen keyboard shrinks the window, the cat keeps its place instead of riding up with it.",
+      'obs.touchBridge': "Drag the cat with touch or stylus",
+      'obs.touchBridgeDesc': "Lift the cat with a finger or stylus, long-press for its menu, double-tap to open the house. Off: only the taps and long-presses the browser sends on its own work.",
+      'obs.wipNotice': "This is an unofficial version I am developing for my own tablet. It is a work in progress and may be unreliable.",
       'obs.petOffTitle': 'Your cat is resting off screen',
       'obs.petOffDesc': 'Turn it back on to write together at the bottom of the workspace.',
       'obs.petOn': 'Turn on',
@@ -21874,6 +22092,9 @@ __defs["kit/i18n"] = function (module, exports, require) {
       'obs.floorPct': "地板高度（从顶部起的百分比）",
       'obs.floorKbd': "键盘弹出时保持原位",
       'obs.floorKbdDesc': "屏幕键盘缩小窗口时，猫咪不会跟着上移。",
+      'obs.touchBridge': "用触摸或手写笔拖动猫咪",
+      'obs.touchBridgeDesc': "用手指或手写笔拎起猫咪，长按打开菜单，双击打开小屋。关闭后只保留浏览器自带的点按与长按。",
+      'obs.wipNotice': "这是我为自己的平板开发的非官方版本，仍在开发中，可能不稳定。",
       'obs.petOffTitle': '你的猫咪正在屏幕外休息',
       'obs.petOffDesc': '重新打开，就能在工作区底部一起写作。',
       'obs.petOn': '打开',
@@ -22041,6 +22262,9 @@ __defs["kit/i18n"] = function (module, exports, require) {
       'obs.floorPct': "Высота пола (% от верха)",
       'obs.floorKbd': "Не двигаться при открытии клавиатуры",
       'obs.floorKbdDesc': "Когда экранная клавиатура сжимает окно, котик остаётся на месте и не поднимается вместе с ним.",
+      'obs.touchBridge': "Перетаскивать котика пальцем или стилусом",
+      'obs.touchBridgeDesc': "Поднимай котика пальцем или стилусом, длинное нажатие открывает меню, двойное касание — домик. Если выключить, работают только касания и долгие нажатия, которые присылает сам браузер.",
+      'obs.wipNotice': "Это неофициальная версия, которую я делаю для своего планшета. Она в разработке и может работать нестабильно.",
       'obs.petOffTitle': 'Котик отдыхает за пределами экрана',
       'obs.petOffDesc': 'Включи его снова, чтобы писать вместе внизу рабочего пространства.',
       'obs.petOn': 'Включить',
@@ -23733,6 +23957,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
   const I = typeof module === 'object' && module.exports && module.exports.UI ? module.exports : root.I18N;
   if (!I) return;
   I.NEWS = [
+    { v: '2.11.2', rows: [['touch2112', 'paw', null]] },
+    { v: '2.11.1', rows: [['floor2111', 'map', null]] },
     { v: '2.11.0', rows: [['tail211', 'paw', 'tail']] },
     {
       v: '2.10.0',
@@ -23768,6 +23994,10 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'tail.bob': '짧은 꼬리',
       'wn.tail211.t': '꼬리 모양',
       'wn.tail211.d': '긴 꼬리와 짧은 꼬리 중에서 골라요. 옷장에서 언제든 바꿀 수 있어요',
+      'wn.touch2112.t': "터치·펜으로 고양이 끌기",
+      'wn.touch2112.d': "고양이를 손가락이나 펜으로 끌어 올리고, 길게 눌러 메뉴를 열 수 있어요. 아직 만드는 중인 태블릿용 버전이에요",
+      'wn.floor2111.t': "바닥 위치",
+      'wn.floor2111.d': "고양이가 서 있을 바닥을 위쪽 창 아래로 옮길 수 있어요. 키보드가 올라와도 제자리에 있어요",
       'wn.lp210.t': 'LP 테이블',
       'wn.lp210.d': '상점 장난감 코너에서 사면 홈에 LP 플레이어가 생겨요. LP 폴더의 하위 폴더가 한 장, 그 안의 음악 파일이 곡이에요',
       'wn.lpdress210.t': 'LP 꾸미기',
@@ -23794,6 +24024,10 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'tail.bob': 'Short tail',
       'wn.tail211.t': 'Tail shape',
       'wn.tail211.d': 'Pick a long tail or a short little nub. Change it in the wardrobe any time',
+      'wn.touch2112.t': "Drag the cat by touch or stylus",
+      'wn.touch2112.d': "Lift the cat with a finger or stylus and long-press for its menu. This tablet version is still a work in progress",
+      'wn.floor2111.t': "Floor position",
+      'wn.floor2111.d': "Move the cat’s floor to the bottom of the top pane. It stays put when the keyboard opens",
       'wn.lp210.t': 'LP Table',
       'wn.lp210.d': "Buy it in the shop's Toys corner and the Home gets an LP player. Each subfolder of your LP folder is a record, and its music files are the tracks",
       'wn.lpdress210.t': 'Dress up your records',
@@ -23820,6 +24054,10 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'tail.bob': '短尾巴',
       'wn.tail211.t': '尾巴形状',
       'wn.tail211.d': '可以选长尾巴或短尾巴。随时都能在衣柜里更换',
+      'wn.touch2112.t': "用触摸或手写笔拖动猫咪",
+      'wn.touch2112.d': "可以用手指或手写笔拎起猫咪，长按打开菜单。这个平板版本仍在开发中",
+      'wn.floor2111.t': "地板位置",
+      'wn.floor2111.d': "可以把猫咪的地板移到上方窗格的底部。键盘弹出时它也不会移动",
       'wn.lp210.t': 'LP 唱片台',
       'wn.lp210.d': '在商店的玩具区买下后，主页上会出现 LP 播放器。LP 文件夹里的每个子文件夹是一张唱片，里面的音乐文件就是曲目',
       'wn.lpdress210.t': '装饰唱片',
@@ -23846,6 +24084,10 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'tail.bob': 'Короткий хвост',
       'wn.tail211.t': 'Форма хвоста',
       'wn.tail211.d': 'Выбери длинный хвост или короткий комочек. Поменять можно в гардеробе в любое время',
+      'wn.touch2112.t': "Перетаскивание котика касанием или стилусом",
+      'wn.touch2112.d': "Поднимай котика пальцем или стилусом, а долгое нажатие открывает меню. Эта версия для планшета ещё в разработке",
+      'wn.floor2111.t': "Положение пола",
+      'wn.floor2111.d': "Пол котика можно перенести вниз верхней панели. Когда открывается клавиатура, он остаётся на месте",
       'wn.lp210.t': 'Стол с пластинками',
       'wn.lp210.d': 'Купи его в разделе игрушек магазина, и на главной появится проигрыватель. Каждая подпапка папки LP это пластинка, а музыкальные файлы в ней это треки',
       'wn.lpdress210.t': 'Оформление пластинок',
@@ -38424,6 +38666,9 @@ module.exports.run = function run(window, document, pet, kind) {
       'obs.floorPct': "바닥 높이 (위에서부터 %)",
       'obs.floorKbd': "키보드가 올라와도 제자리",
       'obs.floorKbdDesc': "소프트 키보드가 올라와 화면이 줄어도 고양이가 따라 올라오지 않는다.",
+      'obs.touchBridge': "터치·펜으로 고양이 끌기",
+      'obs.touchBridgeDesc': "고양이를 손가락이나 펜으로 끌어 올리고, 길게 눌러 메뉴를 열고, 두 번 톡 쳐서 하우스를 연다. 끄면 브라우저가 보내 주는 톡 · 길게 누르기만 된다.",
+      'obs.wipNotice': "이 플러그인은 태블릿에서 쓰려고 만들고 있는 비공식 버전이라 아직 불안정할 수 있어요.",
       'obs.petOffTitle': '고양이가 화면에서 쉬는 중이에요',
       'obs.petOffDesc': '다시 켜면 작업 영역 바닥에서 같이 써요.',
       'obs.petOn': '다시 켜기',
@@ -38592,6 +38837,9 @@ module.exports.run = function run(window, document, pet, kind) {
       'obs.floorPct': "Floor height (% from the top)",
       'obs.floorKbd': "Stay put when the keyboard opens",
       'obs.floorKbdDesc': "When the on-screen keyboard shrinks the window, the cat keeps its place instead of riding up with it.",
+      'obs.touchBridge': "Drag the cat with touch or stylus",
+      'obs.touchBridgeDesc': "Lift the cat with a finger or stylus, long-press for its menu, double-tap to open the house. Off: only the taps and long-presses the browser sends on its own work.",
+      'obs.wipNotice': "This is an unofficial version I am developing for my own tablet. It is a work in progress and may be unreliable.",
       'obs.petOffTitle': 'Your cat is resting off screen',
       'obs.petOffDesc': 'Turn it back on to write together at the bottom of the workspace.',
       'obs.petOn': 'Turn on',
@@ -38764,6 +39012,9 @@ module.exports.run = function run(window, document, pet, kind) {
       'obs.floorPct': "地板高度（从顶部起的百分比）",
       'obs.floorKbd': "键盘弹出时保持原位",
       'obs.floorKbdDesc': "屏幕键盘缩小窗口时，猫咪不会跟着上移。",
+      'obs.touchBridge': "用触摸或手写笔拖动猫咪",
+      'obs.touchBridgeDesc': "用手指或手写笔拎起猫咪，长按打开菜单，双击打开小屋。关闭后只保留浏览器自带的点按与长按。",
+      'obs.wipNotice': "这是我为自己的平板开发的非官方版本，仍在开发中，可能不稳定。",
       'obs.petOffTitle': '你的猫咪正在屏幕外休息',
       'obs.petOffDesc': '重新打开，就能在工作区底部一起写作。',
       'obs.petOn': '打开',
@@ -38931,6 +39182,9 @@ module.exports.run = function run(window, document, pet, kind) {
       'obs.floorPct': "Высота пола (% от верха)",
       'obs.floorKbd': "Не двигаться при открытии клавиатуры",
       'obs.floorKbdDesc': "Когда экранная клавиатура сжимает окно, котик остаётся на месте и не поднимается вместе с ним.",
+      'obs.touchBridge': "Перетаскивать котика пальцем или стилусом",
+      'obs.touchBridgeDesc': "Поднимай котика пальцем или стилусом, длинное нажатие открывает меню, двойное касание — домик. Если выключить, работают только касания и долгие нажатия, которые присылает сам браузер.",
+      'obs.wipNotice': "Это неофициальная версия, которую я делаю для своего планшета. Она в разработке и может работать нестабильно.",
       'obs.petOffTitle': 'Котик отдыхает за пределами экрана',
       'obs.petOffDesc': 'Включи его снова, чтобы писать вместе внизу рабочего пространства.',
       'obs.petOn': 'Включить',
@@ -40627,6 +40881,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
   const I = typeof module === 'object' && module.exports && module.exports.UI ? module.exports : root.I18N;
   if (!I) return;
   I.NEWS = [
+    { v: '2.11.2', rows: [['touch2112', 'paw', null]] },
+    { v: '2.11.1', rows: [['floor2111', 'map', null]] },
     { v: '2.11.0', rows: [['tail211', 'paw', 'tail']] },
     {
       v: '2.10.0',
@@ -40662,6 +40918,10 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'tail.bob': '짧은 꼬리',
       'wn.tail211.t': '꼬리 모양',
       'wn.tail211.d': '긴 꼬리와 짧은 꼬리 중에서 골라요. 옷장에서 언제든 바꿀 수 있어요',
+      'wn.touch2112.t': "터치·펜으로 고양이 끌기",
+      'wn.touch2112.d': "고양이를 손가락이나 펜으로 끌어 올리고, 길게 눌러 메뉴를 열 수 있어요. 아직 만드는 중인 태블릿용 버전이에요",
+      'wn.floor2111.t': "바닥 위치",
+      'wn.floor2111.d': "고양이가 서 있을 바닥을 위쪽 창 아래로 옮길 수 있어요. 키보드가 올라와도 제자리에 있어요",
       'wn.lp210.t': 'LP 테이블',
       'wn.lp210.d': '상점 장난감 코너에서 사면 홈에 LP 플레이어가 생겨요. LP 폴더의 하위 폴더가 한 장, 그 안의 음악 파일이 곡이에요',
       'wn.lpdress210.t': 'LP 꾸미기',
@@ -40688,6 +40948,10 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'tail.bob': 'Short tail',
       'wn.tail211.t': 'Tail shape',
       'wn.tail211.d': 'Pick a long tail or a short little nub. Change it in the wardrobe any time',
+      'wn.touch2112.t': "Drag the cat by touch or stylus",
+      'wn.touch2112.d': "Lift the cat with a finger or stylus and long-press for its menu. This tablet version is still a work in progress",
+      'wn.floor2111.t': "Floor position",
+      'wn.floor2111.d': "Move the cat’s floor to the bottom of the top pane. It stays put when the keyboard opens",
       'wn.lp210.t': 'LP Table',
       'wn.lp210.d': "Buy it in the shop's Toys corner and the Home gets an LP player. Each subfolder of your LP folder is a record, and its music files are the tracks",
       'wn.lpdress210.t': 'Dress up your records',
@@ -40714,6 +40978,10 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'tail.bob': '短尾巴',
       'wn.tail211.t': '尾巴形状',
       'wn.tail211.d': '可以选长尾巴或短尾巴。随时都能在衣柜里更换',
+      'wn.touch2112.t': "用触摸或手写笔拖动猫咪",
+      'wn.touch2112.d': "可以用手指或手写笔拎起猫咪，长按打开菜单。这个平板版本仍在开发中",
+      'wn.floor2111.t': "地板位置",
+      'wn.floor2111.d': "可以把猫咪的地板移到上方窗格的底部。键盘弹出时它也不会移动",
       'wn.lp210.t': 'LP 唱片台',
       'wn.lp210.d': '在商店的玩具区买下后，主页上会出现 LP 播放器。LP 文件夹里的每个子文件夹是一张唱片，里面的音乐文件就是曲目',
       'wn.lpdress210.t': '装饰唱片',
@@ -40740,6 +41008,10 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'tail.bob': 'Короткий хвост',
       'wn.tail211.t': 'Форма хвоста',
       'wn.tail211.d': 'Выбери длинный хвост или короткий комочек. Поменять можно в гардеробе в любое время',
+      'wn.touch2112.t': "Перетаскивание котика касанием или стилусом",
+      'wn.touch2112.d': "Поднимай котика пальцем или стилусом, а долгое нажатие открывает меню. Эта версия для планшета ещё в разработке",
+      'wn.floor2111.t': "Положение пола",
+      'wn.floor2111.d': "Пол котика можно перенести вниз верхней панели. Когда открывается клавиатура, он остаётся на месте",
       'wn.lp210.t': 'Стол с пластинками',
       'wn.lp210.d': 'Купи его в разделе игрушек магазина, и на главной появится проигрыватель. Каждая подпапка папки LP это пластинка, а музыкальные файлы в ней это треки',
       'wn.lpdress210.t': 'Оформление пластинок',
@@ -67583,6 +67855,9 @@ window.addEventListener('contextmenu', (e) => {
   if (isOverPet(e) || isOverBubble(e)) pet.context();
 });
 
+// vault-pet-mobile: 옵시디언 쪽 터치 다리(plugin/touch.js)가 '이 자리가 고양이 · 말풍선 · 물건인가' 를 묻는 데 쓴다
+window.__kcHit = (x, y) => hoverTest({ clientX: x, clientY: y });
+
 applyScale();
 resizeField();
 loop();
@@ -76128,7 +76403,8 @@ const TABS = {
         </div>
       </div>
 
-      <p class="muted" style="font-size:11px;text-align:center;margin:18px 0 4px">${t('set.disclaimer')}</p>`;
+      <p class="muted" style="font-size:11px;text-align:center;margin:18px 0 4px"><b>${t('obs.wipNotice')}</b></p>
+      <p class="muted" style="font-size:11px;text-align:center;margin:4px 0 4px">${t('set.disclaimer')}</p>`;
   },
 };
 

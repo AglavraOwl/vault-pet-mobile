@@ -126,3 +126,11 @@ iframe.kitcommit-frame:not(#kitcommit-none) {
 .vaultpet-goal-input {
   width: 7em;
 }
+
+/* vault-pet-mobile: 진행 중인 개인 버전 안내 */
+.kitcommit-wip {
+  color: var(--text-normal);
+  border-left: 3px solid var(--text-accent);
+  padding-left: 8px;
+  font-weight: 600;
+}
