@@ -283,6 +283,19 @@ class PetStage {
     return !!this.el && !this.hidden;
   }
 
+  // 옵시디언 화면 좌표 (x, y) 에 고양이 · 말풍선 · 물건이 있나. 펜 감지(pen.js)가 고양이를 쓰다듬는 펜을 그림으로 착각하지 않게 묻는다
+  catAt(x, y) {
+    const W = this.frame && this.frame.win;
+    if (!W || this.hidden || typeof W.__kcHit !== 'function') return false;
+    const r = this.rect();
+    if (x < r.left || x >= r.right || y < r.top || y >= r.bottom) return false;
+    try {
+      return !!W.__kcHit(x - r.left, y - r.top);
+    } catch {
+      return false;
+    }
+  }
+
   lastMouse() {
     return this.mouse || { x: window.innerWidth - 160, y: window.innerHeight - 160 };
   }

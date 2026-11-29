@@ -1,5 +1,5 @@
 /*
- * Vault Pet 2.11.2 — Obsidian plugin (built 2026-11-29)
+ * Vault Pet 2.11.3 — Obsidian plugin (built 2026-11-29)
  * 옵시디언에 글을 쓸수록 자라는 도트 고양이. 소스: src/ (node scripts/build.js 로 이 파일을 만든다)
  * 비공식 팬메이드. Anthropic 과 관련이 없습니다.
  */
@@ -8248,6 +8248,7 @@ const { Store, DEFAULT_SETTINGS, DEFAULT_PET_NAME } = require('./store');
 const { KitHost, STATE_DEFAULTS } = require('./host');
 const { KitFrame } = require('./frame');
 const { PetStage } = require('./stage');
+const { PenWatcher } = require('./pen');
 const { isLegacy, legacySummary, legacySettings, LEGACY_COSTUME } = require('./legacy');
 const { loadSafe, backupDaily, readJson } = require('./safedata');
 const { SyncBook } = require('./sync');
@@ -8474,6 +8475,10 @@ class KitSettingTab extends PluginSettingTab {
         );
     }
     new Setting(el)
+      .setName(t('obs.penTyping'))
+      .setDesc(t('obs.penTypingDesc'))
+      .addToggle((tg) => tg.setValue(p.settings.get('penTyping') !== false).onChange((v) => p.host.setSettings({ penTyping: v })));
+    new Setting(el)
       .setName(t('obs.touchBridge'))
       .setDesc(t('obs.touchBridgeDesc'))
       .addToggle((tg) =>
@@ -8668,7 +8673,12 @@ class KitCommitPlugin extends Plugin {
 
     // 키보드·마우스를 마지막으로 만진 때 (데스크톱판의 powerMonitor.getSystemIdleTime 자리)
     const touch = () => (this.lastInput = Date.now());
-    for (const ev of ['keydown', 'mousedown', 'wheel']) this.registerDomEvent(document, ev, touch, { capture: true, passive: true });
+    for (const ev of ['keydown', 'mousedown', 'wheel', 'pointerdown', 'touchstart']) this.registerDomEvent(document, ev, touch, { capture: true, passive: true });
+    // vault-pet-mobile: 펜으로 그림판에 획을 그으면 타이핑 모션 (plugin/pen.js)
+    this.pen = new PenWatcher(this);
+    this.registerDomEvent(document, 'pointerdown', (e) => this.pen.down(e), { capture: true, passive: true });
+    this.registerDomEvent(document, 'pointermove', (e) => this.pen.move(e), { capture: true, passive: true });
+    for (const ev of ['pointerup', 'pointercancel']) this.registerDomEvent(document, ev, (e) => this.pen.up(e), { capture: true, passive: true });
     this.registerDomEvent(document, 'mousemove', () => {
       const now = Date.now();
       if (now - this.lastInput > 2000) this.lastInput = now;
@@ -9119,6 +9129,12 @@ class KitCommitPlugin extends Plugin {
     this.lastType = now;
     window.clearTimeout(this.stopTimer);
     this.stopTimer = window.setTimeout(() => this.typeStop(), TYPE_STOP);
+  }
+
+  // 펜으로 그림판에 글씨를 쓰는 중 (vault-pet-mobile). 손으로 쓰는 동안 타이핑과 같은 모션이고, 졸지 않는다
+  onPen() {
+    this.lastInput = Date.now();
+    this.onType();
   }
 
   // 한 차례 쓰기를 마쳤다. 오래 썼으면 '다 썼다' 모션 (데스크톱판의 Stop hook)
@@ -9646,6 +9662,97 @@ module.exports.default = KitCommitPlugin;
 
 };
 
+__defs["plugin/pen"] = function (module, exports, require) {
+'use strict';
+// vault-pet-mobile: 펜으로 그리는 중이면 고양이도 같이 타이핑한다.
+//
+// 타이핑 모션은 편집기의 editor-change 로만 켜졌다. 손글씨 플러그인(그림판 위에 펜으로 쓰고, 나중에 글자로 바꾼다)이나
+// 그림 플러그인은 editor-change 를 만들지 않아서, 한 페이지를 다 쓰는 동안 고양이는 가만히 있거나 졸았다.
+//
+// 여기서는 플러그인과 상관없이 '펜이 그림판(<canvas> · <svg>) 위에서 획을 긋는 중' 을 본다.
+//  - 펜만 본다: pointerType 'pen'. 안드로이드에는 pointerType 이 빈 문자열('')로 오는 펜 사건이 있어서 그것도 펜으로 본다
+//    (손글씨 플러그인도 같은 이유로 그렇게 다룬다). 손가락(touch)은 스크롤이라 보지 않는다
+//  - 그림판 위에서 누른 것만 본다. 눌린 채 8px 넘게 움직여야 획이다 (펜으로 메뉴를 톡 누른 건 제외)
+//  - 그래프 · 아이콘 · 버튼 · 리본 · 캔버스(보드) · 고양이 위는 뺀다
+// 그 밖의 일은 하지 않는다: 글자를 세지 않고, 노트를 건드리지 않는다. 경험치는 글자로 바뀌어 노트에 들어온 뒤에 지금 규칙대로 센다.
+
+const MIN_DRAW_PX = 8; // 이 이상 끌어야 획이다
+const THROTTLE_MS = 400; // onPen 을 이보다 자주 부르지 않는다
+
+// 그림판이 아닌 곳. closest() 에 한꺼번에 넣는다 (단순한 태그 · 클래스 선택자만)
+const SKIP = [
+  '.graph-view-container',
+  '.canvas-wrapper',
+  '.kitcommit-stage',
+  '.workspace-ribbon',
+  '.view-header',
+  '.nav-header',
+  '.status-bar',
+  '.menu',
+  '.modal-close-button',
+  '.clickable-icon',
+  'svg.svg-icon',
+  'button',
+].join(', ');
+
+class PenWatcher {
+  constructor(plugin) {
+    this.plugin = plugin;
+    this.stroke = null; // 지금 긋고 있는 획 { id, x, y, moved }
+    this.last = 0;
+  }
+
+  enabled() {
+    const s = this.plugin.settings;
+    return !s || s.get('penTyping') !== false;
+  }
+
+  static isPen(e) {
+    return e.pointerType === 'pen' || e.pointerType === '';
+  }
+
+  // 그림판 요소(<canvas> · <svg>)면 그것, 아니면 null
+  surface(el) {
+    if (!el || typeof el.closest !== 'function') return null;
+    const s = el.closest('canvas, svg');
+    if (!s || s.closest(SKIP)) return null;
+    return s;
+  }
+
+  onCat(e) {
+    const st = this.plugin.stage;
+    return !!(st && typeof st.catAt === 'function' && st.catAt(e.clientX, e.clientY));
+  }
+
+  down(e) {
+    this.stroke = null;
+    if (!this.enabled() || !PenWatcher.isPen(e)) return;
+    if (!this.surface(e.target) || this.onCat(e)) return;
+    this.stroke = { id: e.pointerId, x: e.clientX, y: e.clientY, moved: false };
+  }
+
+  move(e) {
+    const s = this.stroke;
+    if (!s || e.pointerId !== s.id) return;
+    if (!s.moved) {
+      if (Math.hypot(e.clientX - s.x, e.clientY - s.y) < MIN_DRAW_PX) return;
+      s.moved = true;
+    }
+    const now = Date.now();
+    if (now - this.last < THROTTLE_MS) return;
+    this.last = now;
+    this.plugin.onPen();
+  }
+
+  up(e) {
+    if (this.stroke && e.pointerId === this.stroke.id) this.stroke = null;
+  }
+}
+
+module.exports = { PenWatcher, MIN_DRAW_PX, THROTTLE_MS, SKIP };
+
+};
+
 __defs["plugin/safedata"] = function (module, exports, require) {
 'use strict';
 /*
@@ -9991,6 +10098,19 @@ class PetStage {
     return !!this.el && !this.hidden;
   }
 
+  // 옵시디언 화면 좌표 (x, y) 에 고양이 · 말풍선 · 물건이 있나. 펜 감지(pen.js)가 고양이를 쓰다듬는 펜을 그림으로 착각하지 않게 묻는다
+  catAt(x, y) {
+    const W = this.frame && this.frame.win;
+    if (!W || this.hidden || typeof W.__kcHit !== 'function') return false;
+    const r = this.rect();
+    if (x < r.left || x >= r.right || y < r.top || y >= r.bottom) return false;
+    try {
+      return !!W.__kcHit(x - r.left, y - r.top);
+    } catch {
+      return false;
+    }
+  }
+
   lastMouse() {
     return this.mouse || { x: window.innerWidth - 160, y: window.innerHeight - 160 };
   }
@@ -10052,6 +10172,7 @@ const DEFAULT_SETTINGS = {
   // vault-pet-mobile: 고양이 바닥(무대 아랫변). 'window' = 작업 영역 맨 아래(기본) | 'topPane' = 맨 위 창의 아랫변 | 'custom' = 작업 영역 높이의 floorPct %
   floorMode: 'window',
   floorPct: 50, // floorMode 가 'custom' 일 때 바닥 높이 (위에서부터 %)
+  penTyping: true, // 펜으로 그림판(손글씨 · 그림 플러그인)에 획을 그으면 고양이도 같이 타이핑한다 (plugin/pen.js)
   touchBridge: true, // 터치 · 펜으로 고양이 끌기 · 길게 누르기 · 더블탭 (plugin/touch.js). 끄면 브라우저가 보내 주는 마우스 사건만 쓴다
   floorKeyboard: true, // 소프트 키보드가 올라오면 무대 크기를 고정한다 (모바일)
 
@@ -21748,6 +21869,8 @@ __defs["kit/i18n"] = function (module, exports, require) {
       'obs.floorKbdDesc': "소프트 키보드가 올라와 화면이 줄어도 고양이가 따라 올라오지 않는다.",
       'obs.touchBridge': "터치·펜으로 고양이 끌기",
       'obs.touchBridgeDesc': "고양이를 손가락이나 펜으로 끌어 올리고, 길게 눌러 메뉴를 열고, 두 번 톡 쳐서 하우스를 연다. 끄면 브라우저가 보내 주는 톡 · 길게 누르기만 된다.",
+      'obs.penTyping': "펜으로 그리면 같이 타이핑",
+      'obs.penTypingDesc': "손글씨 · 그림 플러그인의 그림판 위에서 펜으로 획을 그으면 고양이가 타이핑하는 모션을 한다. 글자 수나 경험치에는 영향이 없다.",
       'obs.wipNotice': "이 플러그인은 태블릿에서 쓰려고 만들고 있는 비공식 버전이라 아직 불안정할 수 있어요.",
       'obs.petOffTitle': '고양이가 화면에서 쉬는 중이에요',
       'obs.petOffDesc': '다시 켜면 작업 영역 바닥에서 같이 써요.',
@@ -21919,6 +22042,8 @@ __defs["kit/i18n"] = function (module, exports, require) {
       'obs.floorKbdDesc': "When the on-screen keyboard shrinks the window, the cat keeps its place instead of riding up with it.",
       'obs.touchBridge': "Drag the cat with touch or stylus",
       'obs.touchBridgeDesc': "Lift the cat with a finger or stylus, long-press for its menu, double-tap to open the house. Off: only the taps and long-presses the browser sends on its own work.",
+      'obs.penTyping': "Type along when drawing with a stylus",
+      'obs.penTypingDesc': "When you draw strokes with a stylus on a drawing canvas (handwriting and drawing plugins), the cat does its typing animation. It does not change word counts or XP.",
       'obs.wipNotice': "This is an unofficial version I am developing for my own tablet. It is a work in progress and may be unreliable.",
       'obs.petOffTitle': 'Your cat is resting off screen',
       'obs.petOffDesc': 'Turn it back on to write together at the bottom of the workspace.',
@@ -22094,6 +22219,8 @@ __defs["kit/i18n"] = function (module, exports, require) {
       'obs.floorKbdDesc': "屏幕键盘缩小窗口时，猫咪不会跟着上移。",
       'obs.touchBridge': "用触摸或手写笔拖动猫咪",
       'obs.touchBridgeDesc': "用手指或手写笔拎起猫咪，长按打开菜单，双击打开小屋。关闭后只保留浏览器自带的点按与长按。",
+      'obs.penTyping': "用手写笔书写时一起打字",
+      'obs.penTypingDesc': "在手写或绘图插件的画布上用手写笔画出笔画时，猫咪会做打字动作。不影响字数或经验值。",
       'obs.wipNotice': "这是我为自己的平板开发的非官方版本，仍在开发中，可能不稳定。",
       'obs.petOffTitle': '你的猫咪正在屏幕外休息',
       'obs.petOffDesc': '重新打开，就能在工作区底部一起写作。',
@@ -22264,6 +22391,8 @@ __defs["kit/i18n"] = function (module, exports, require) {
       'obs.floorKbdDesc': "Когда экранная клавиатура сжимает окно, котик остаётся на месте и не поднимается вместе с ним.",
       'obs.touchBridge': "Перетаскивать котика пальцем или стилусом",
       'obs.touchBridgeDesc': "Поднимай котика пальцем или стилусом, длинное нажатие открывает меню, двойное касание — домик. Если выключить, работают только касания и долгие нажатия, которые присылает сам браузер.",
+      'obs.penTyping': "Печатать вместе при рисовании стилусом",
+      'obs.penTypingDesc': "Когда ты ведёшь стилусом по холсту (плагины рукописного ввода и рисования), котик печатает. На счёт слов и опыт это не влияет.",
       'obs.wipNotice': "Это неофициальная версия, которую я делаю для своего планшета. Она в разработке и может работать нестабильно.",
       'obs.petOffTitle': 'Котик отдыхает за пределами экрана',
       'obs.petOffDesc': 'Включи его снова, чтобы писать вместе внизу рабочего пространства.',
@@ -23957,6 +24086,7 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
   const I = typeof module === 'object' && module.exports && module.exports.UI ? module.exports : root.I18N;
   if (!I) return;
   I.NEWS = [
+    { v: '2.11.3', rows: [['pen2113', 'sparkle', null]] },
     { v: '2.11.2', rows: [['touch2112', 'paw', null]] },
     { v: '2.11.1', rows: [['floor2111', 'map', null]] },
     { v: '2.11.0', rows: [['tail211', 'paw', 'tail']] },
@@ -23996,6 +24126,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'wn.tail211.d': '긴 꼬리와 짧은 꼬리 중에서 골라요. 옷장에서 언제든 바꿀 수 있어요',
       'wn.touch2112.t': "터치·펜으로 고양이 끌기",
       'wn.touch2112.d': "고양이를 손가락이나 펜으로 끌어 올리고, 길게 눌러 메뉴를 열 수 있어요. 아직 만드는 중인 태블릿용 버전이에요",
+      'wn.pen2113.t': "펜으로 쓰면 같이 타이핑",
+      'wn.pen2113.d': "손글씨 플러그인 같은 그림판에서 펜으로 쓰는 동안 고양이도 타이핑하고, 졸지 않아요. 설정에서 끌 수 있어요",
       'wn.floor2111.t': "바닥 위치",
       'wn.floor2111.d': "고양이가 서 있을 바닥을 위쪽 창 아래로 옮길 수 있어요. 키보드가 올라와도 제자리에 있어요",
       'wn.lp210.t': 'LP 테이블',
@@ -24026,6 +24158,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'wn.tail211.d': 'Pick a long tail or a short little nub. Change it in the wardrobe any time',
       'wn.touch2112.t': "Drag the cat by touch or stylus",
       'wn.touch2112.d': "Lift the cat with a finger or stylus and long-press for its menu. This tablet version is still a work in progress",
+      'wn.pen2113.t': "Types along with your stylus",
+      'wn.pen2113.d': "While you write on a drawing canvas, like a handwriting plugin, the cat types too and does not doze off. You can turn it off in settings",
       'wn.floor2111.t': "Floor position",
       'wn.floor2111.d': "Move the cat’s floor to the bottom of the top pane. It stays put when the keyboard opens",
       'wn.lp210.t': 'LP Table',
@@ -24056,6 +24190,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'wn.tail211.d': '可以选长尾巴或短尾巴。随时都能在衣柜里更换',
       'wn.touch2112.t': "用触摸或手写笔拖动猫咪",
       'wn.touch2112.d': "可以用手指或手写笔拎起猫咪，长按打开菜单。这个平板版本仍在开发中",
+      'wn.pen2113.t': "手写笔书写时一起打字",
+      'wn.pen2113.d': "在手写类插件的画布上书写时，猫咪也会一起打字，不会打瞌睡。可以在设置中关闭",
       'wn.floor2111.t': "地板位置",
       'wn.floor2111.d': "可以把猫咪的地板移到上方窗格的底部。键盘弹出时它也不会移动",
       'wn.lp210.t': 'LP 唱片台',
@@ -24086,6 +24222,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'wn.tail211.d': 'Выбери длинный хвост или короткий комочек. Поменять можно в гардеробе в любое время',
       'wn.touch2112.t': "Перетаскивание котика касанием или стилусом",
       'wn.touch2112.d': "Поднимай котика пальцем или стилусом, а долгое нажатие открывает меню. Эта версия для планшета ещё в разработке",
+      'wn.pen2113.t': "Печатает вместе со стилусом",
+      'wn.pen2113.d': "Пока ты пишешь на холсте, например в плагине рукописного ввода, котик тоже печатает и не засыпает. Можно выключить в настройках",
       'wn.floor2111.t': "Положение пола",
       'wn.floor2111.d': "Пол котика можно перенести вниз верхней панели. Когда открывается клавиатура, он остаётся на месте",
       'wn.lp210.t': 'Стол с пластинками',
@@ -38668,6 +38806,8 @@ module.exports.run = function run(window, document, pet, kind) {
       'obs.floorKbdDesc': "소프트 키보드가 올라와 화면이 줄어도 고양이가 따라 올라오지 않는다.",
       'obs.touchBridge': "터치·펜으로 고양이 끌기",
       'obs.touchBridgeDesc': "고양이를 손가락이나 펜으로 끌어 올리고, 길게 눌러 메뉴를 열고, 두 번 톡 쳐서 하우스를 연다. 끄면 브라우저가 보내 주는 톡 · 길게 누르기만 된다.",
+      'obs.penTyping': "펜으로 그리면 같이 타이핑",
+      'obs.penTypingDesc': "손글씨 · 그림 플러그인의 그림판 위에서 펜으로 획을 그으면 고양이가 타이핑하는 모션을 한다. 글자 수나 경험치에는 영향이 없다.",
       'obs.wipNotice': "이 플러그인은 태블릿에서 쓰려고 만들고 있는 비공식 버전이라 아직 불안정할 수 있어요.",
       'obs.petOffTitle': '고양이가 화면에서 쉬는 중이에요',
       'obs.petOffDesc': '다시 켜면 작업 영역 바닥에서 같이 써요.',
@@ -38839,6 +38979,8 @@ module.exports.run = function run(window, document, pet, kind) {
       'obs.floorKbdDesc': "When the on-screen keyboard shrinks the window, the cat keeps its place instead of riding up with it.",
       'obs.touchBridge': "Drag the cat with touch or stylus",
       'obs.touchBridgeDesc': "Lift the cat with a finger or stylus, long-press for its menu, double-tap to open the house. Off: only the taps and long-presses the browser sends on its own work.",
+      'obs.penTyping': "Type along when drawing with a stylus",
+      'obs.penTypingDesc': "When you draw strokes with a stylus on a drawing canvas (handwriting and drawing plugins), the cat does its typing animation. It does not change word counts or XP.",
       'obs.wipNotice': "This is an unofficial version I am developing for my own tablet. It is a work in progress and may be unreliable.",
       'obs.petOffTitle': 'Your cat is resting off screen',
       'obs.petOffDesc': 'Turn it back on to write together at the bottom of the workspace.',
@@ -39014,6 +39156,8 @@ module.exports.run = function run(window, document, pet, kind) {
       'obs.floorKbdDesc': "屏幕键盘缩小窗口时，猫咪不会跟着上移。",
       'obs.touchBridge': "用触摸或手写笔拖动猫咪",
       'obs.touchBridgeDesc': "用手指或手写笔拎起猫咪，长按打开菜单，双击打开小屋。关闭后只保留浏览器自带的点按与长按。",
+      'obs.penTyping': "用手写笔书写时一起打字",
+      'obs.penTypingDesc': "在手写或绘图插件的画布上用手写笔画出笔画时，猫咪会做打字动作。不影响字数或经验值。",
       'obs.wipNotice': "这是我为自己的平板开发的非官方版本，仍在开发中，可能不稳定。",
       'obs.petOffTitle': '你的猫咪正在屏幕外休息',
       'obs.petOffDesc': '重新打开，就能在工作区底部一起写作。',
@@ -39184,6 +39328,8 @@ module.exports.run = function run(window, document, pet, kind) {
       'obs.floorKbdDesc': "Когда экранная клавиатура сжимает окно, котик остаётся на месте и не поднимается вместе с ним.",
       'obs.touchBridge': "Перетаскивать котика пальцем или стилусом",
       'obs.touchBridgeDesc': "Поднимай котика пальцем или стилусом, длинное нажатие открывает меню, двойное касание — домик. Если выключить, работают только касания и долгие нажатия, которые присылает сам браузер.",
+      'obs.penTyping': "Печатать вместе при рисовании стилусом",
+      'obs.penTypingDesc': "Когда ты ведёшь стилусом по холсту (плагины рукописного ввода и рисования), котик печатает. На счёт слов и опыт это не влияет.",
       'obs.wipNotice': "Это неофициальная версия, которую я делаю для своего планшета. Она в разработке и может работать нестабильно.",
       'obs.petOffTitle': 'Котик отдыхает за пределами экрана',
       'obs.petOffDesc': 'Включи его снова, чтобы писать вместе внизу рабочего пространства.',
@@ -40881,6 +41027,7 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
   const I = typeof module === 'object' && module.exports && module.exports.UI ? module.exports : root.I18N;
   if (!I) return;
   I.NEWS = [
+    { v: '2.11.3', rows: [['pen2113', 'sparkle', null]] },
     { v: '2.11.2', rows: [['touch2112', 'paw', null]] },
     { v: '2.11.1', rows: [['floor2111', 'map', null]] },
     { v: '2.11.0', rows: [['tail211', 'paw', 'tail']] },
@@ -40920,6 +41067,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'wn.tail211.d': '긴 꼬리와 짧은 꼬리 중에서 골라요. 옷장에서 언제든 바꿀 수 있어요',
       'wn.touch2112.t': "터치·펜으로 고양이 끌기",
       'wn.touch2112.d': "고양이를 손가락이나 펜으로 끌어 올리고, 길게 눌러 메뉴를 열 수 있어요. 아직 만드는 중인 태블릿용 버전이에요",
+      'wn.pen2113.t': "펜으로 쓰면 같이 타이핑",
+      'wn.pen2113.d': "손글씨 플러그인 같은 그림판에서 펜으로 쓰는 동안 고양이도 타이핑하고, 졸지 않아요. 설정에서 끌 수 있어요",
       'wn.floor2111.t': "바닥 위치",
       'wn.floor2111.d': "고양이가 서 있을 바닥을 위쪽 창 아래로 옮길 수 있어요. 키보드가 올라와도 제자리에 있어요",
       'wn.lp210.t': 'LP 테이블',
@@ -40950,6 +41099,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'wn.tail211.d': 'Pick a long tail or a short little nub. Change it in the wardrobe any time',
       'wn.touch2112.t': "Drag the cat by touch or stylus",
       'wn.touch2112.d': "Lift the cat with a finger or stylus and long-press for its menu. This tablet version is still a work in progress",
+      'wn.pen2113.t': "Types along with your stylus",
+      'wn.pen2113.d': "While you write on a drawing canvas, like a handwriting plugin, the cat types too and does not doze off. You can turn it off in settings",
       'wn.floor2111.t': "Floor position",
       'wn.floor2111.d': "Move the cat’s floor to the bottom of the top pane. It stays put when the keyboard opens",
       'wn.lp210.t': 'LP Table',
@@ -40980,6 +41131,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'wn.tail211.d': '可以选长尾巴或短尾巴。随时都能在衣柜里更换',
       'wn.touch2112.t': "用触摸或手写笔拖动猫咪",
       'wn.touch2112.d': "可以用手指或手写笔拎起猫咪，长按打开菜单。这个平板版本仍在开发中",
+      'wn.pen2113.t': "手写笔书写时一起打字",
+      'wn.pen2113.d': "在手写类插件的画布上书写时，猫咪也会一起打字，不会打瞌睡。可以在设置中关闭",
       'wn.floor2111.t': "地板位置",
       'wn.floor2111.d': "可以把猫咪的地板移到上方窗格的底部。键盘弹出时它也不会移动",
       'wn.lp210.t': 'LP 唱片台',
@@ -41010,6 +41163,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'wn.tail211.d': 'Выбери длинный хвост или короткий комочек. Поменять можно в гардеробе в любое время',
       'wn.touch2112.t': "Перетаскивание котика касанием или стилусом",
       'wn.touch2112.d': "Поднимай котика пальцем или стилусом, а долгое нажатие открывает меню. Эта версия для планшета ещё в разработке",
+      'wn.pen2113.t': "Печатает вместе со стилусом",
+      'wn.pen2113.d': "Пока ты пишешь на холсте, например в плагине рукописного ввода, котик тоже печатает и не засыпает. Можно выключить в настройках",
       'wn.floor2111.t': "Положение пола",
       'wn.floor2111.d': "Пол котика можно перенести вниз верхней панели. Когда открывается клавиатура, он остаётся на месте",
       'wn.lp210.t': 'Стол с пластинками',

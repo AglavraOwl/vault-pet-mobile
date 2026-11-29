@@ -49,6 +49,7 @@ const DEFAULT_SETTINGS = {
   // vault-pet-mobile: 고양이 바닥(무대 아랫변). 'window' = 작업 영역 맨 아래(기본) | 'topPane' = 맨 위 창의 아랫변 | 'custom' = 작업 영역 높이의 floorPct %
   floorMode: 'window',
   floorPct: 50, // floorMode 가 'custom' 일 때 바닥 높이 (위에서부터 %)
+  penTyping: true, // 펜으로 그림판(손글씨 · 그림 플러그인)에 획을 그으면 고양이도 같이 타이핑한다 (plugin/pen.js)
   touchBridge: true, // 터치 · 펜으로 고양이 끌기 · 길게 누르기 · 더블탭 (plugin/touch.js). 끄면 브라우저가 보내 주는 마우스 사건만 쓴다
   floorKeyboard: true, // 소프트 키보드가 올라오면 무대 크기를 고정한다 (모바일)
 

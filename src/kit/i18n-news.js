@@ -9,6 +9,7 @@
   const I = typeof module === 'object' && module.exports && module.exports.UI ? module.exports : root.I18N;
   if (!I) return;
   I.NEWS = [
+    { v: '2.11.3', rows: [['pen2113', 'sparkle', null]] },
     { v: '2.11.2', rows: [['touch2112', 'paw', null]] },
     { v: '2.11.1', rows: [['floor2111', 'map', null]] },
     { v: '2.11.0', rows: [['tail211', 'paw', 'tail']] },
@@ -48,6 +49,8 @@
       'wn.tail211.d': '긴 꼬리와 짧은 꼬리 중에서 골라요. 옷장에서 언제든 바꿀 수 있어요',
       'wn.touch2112.t': "터치·펜으로 고양이 끌기",
       'wn.touch2112.d': "고양이를 손가락이나 펜으로 끌어 올리고, 길게 눌러 메뉴를 열 수 있어요. 아직 만드는 중인 태블릿용 버전이에요",
+      'wn.pen2113.t': "펜으로 쓰면 같이 타이핑",
+      'wn.pen2113.d': "손글씨 플러그인 같은 그림판에서 펜으로 쓰는 동안 고양이도 타이핑하고, 졸지 않아요. 설정에서 끌 수 있어요",
       'wn.floor2111.t': "바닥 위치",
       'wn.floor2111.d': "고양이가 서 있을 바닥을 위쪽 창 아래로 옮길 수 있어요. 키보드가 올라와도 제자리에 있어요",
       'wn.lp210.t': 'LP 테이블',
@@ -78,6 +81,8 @@
       'wn.tail211.d': 'Pick a long tail or a short little nub. Change it in the wardrobe any time',
       'wn.touch2112.t': "Drag the cat by touch or stylus",
       'wn.touch2112.d': "Lift the cat with a finger or stylus and long-press for its menu. This tablet version is still a work in progress",
+      'wn.pen2113.t': "Types along with your stylus",
+      'wn.pen2113.d': "While you write on a drawing canvas, like a handwriting plugin, the cat types too and does not doze off. You can turn it off in settings",
       'wn.floor2111.t': "Floor position",
       'wn.floor2111.d': "Move the cat’s floor to the bottom of the top pane. It stays put when the keyboard opens",
       'wn.lp210.t': 'LP Table',
@@ -108,6 +113,8 @@
       'wn.tail211.d': '可以选长尾巴或短尾巴。随时都能在衣柜里更换',
       'wn.touch2112.t': "用触摸或手写笔拖动猫咪",
       'wn.touch2112.d': "可以用手指或手写笔拎起猫咪，长按打开菜单。这个平板版本仍在开发中",
+      'wn.pen2113.t': "手写笔书写时一起打字",
+      'wn.pen2113.d': "在手写类插件的画布上书写时，猫咪也会一起打字，不会打瞌睡。可以在设置中关闭",
       'wn.floor2111.t': "地板位置",
       'wn.floor2111.d': "可以把猫咪的地板移到上方窗格的底部。键盘弹出时它也不会移动",
       'wn.lp210.t': 'LP 唱片台',
@@ -138,6 +145,8 @@
       'wn.tail211.d': 'Выбери длинный хвост или короткий комочек. Поменять можно в гардеробе в любое время',
       'wn.touch2112.t': "Перетаскивание котика касанием или стилусом",
       'wn.touch2112.d': "Поднимай котика пальцем или стилусом, а долгое нажатие открывает меню. Эта версия для планшета ещё в разработке",
+      'wn.pen2113.t': "Печатает вместе со стилусом",
+      'wn.pen2113.d': "Пока ты пишешь на холсте, например в плагине рукописного ввода, котик тоже печатает и не засыпает. Можно выключить в настройках",
       'wn.floor2111.t': "Положение пола",
       'wn.floor2111.d': "Пол котика можно перенести вниз верхней панели. Когда открывается клавиатура, он остаётся на месте",
       'wn.lp210.t': 'Стол с пластинками',

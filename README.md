@@ -4,6 +4,7 @@
 >
 > What differs from upstream:
 > - Runs on mobile and tablets (`isDesktopOnly` is `false`). Touch and stylus work on the cat: tap to pet, double-tap to open the house, long-press for its menu, drag to pick it up (a small touch bridge, can be turned off in settings).
+> - **Types along with your stylus:** while you draw strokes on a canvas with a pen (for example a handwriting plugin), the cat does its typing animation. Setting: *Type along when drawing with a stylus*. It only changes the animation, not XP.
 > - **Settings → Vault Pet Mobile → Floor position**: bottom of the workspace (as upstream), bottom of the top pane (for a screen split top/bottom, so the cat stays out of the pane you write in), or a custom height.
 > - **Stay put when the keyboard opens**: on mobile, the cat keeps its place instead of riding up when the on-screen keyboard shrinks the window.
 > - Plugin id is `vault-pet-mobile`, so it installs next to the original without sharing its data.

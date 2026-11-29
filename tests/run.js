@@ -3006,6 +3006,155 @@ test('설정 · 글: touchBridge 는 true/false 만, 진행 중 안내와 토글
   assert.ok(pet.includes('window.__kcHit'), '다리가 묻는 함수가 펫 코드에 있다');
 });
 
+/* ── vault-pet-mobile: 펜으로 그림판에 쓰기 ── */
+
+// 아주 작은 가짜 요소: 태그 · 클래스 · 부모만 있고, closest() 는 'a, b' 모양의 단순 선택자(태그 · .클래스 · 태그.클래스)만 안다
+function fakeEl(tag, classes = [], parent = null) {
+  const el = { tagName: tag.toUpperCase(), tag, classes, parent };
+  const one = (node, piece) => {
+    const m = /^([a-z]*)((?:\.[\w-]+)*)$/.exec(piece.trim());
+    if (!m) throw new Error('fake closest: unsupported selector ' + piece);
+    const cls = m[2].split('.').filter(Boolean);
+    return (!m[1] || node.tag === m[1]) && cls.every((c) => node.classes.includes(c));
+  };
+  el.closest = (sel) => {
+    const pieces = sel.split(',');
+    for (let n = el; n; n = n.parent) if (pieces.some((p) => one(n, p))) return n;
+    return null;
+  };
+  return el;
+}
+
+function penEnv({ settings = {}, onCat = false } = {}) {
+  const calls = [];
+  const base = { penTyping: true, ...settings };
+  const plugin = { settings: { get: (k) => base[k] }, stage: { catAt: () => onCat }, onPen: () => calls.push(Date.now()) };
+  const { PenWatcher } = require(path.join(src, 'plugin/pen'));
+  const w = new PenWatcher(plugin);
+  const pe = (target, x, y, type = 'pen', id = 7) => ({ target, clientX: x, clientY: y, pointerType: type, pointerId: id });
+  return { w, calls, pe, base };
+}
+const realNow = Date.now;
+const withClock = (t0, fn) => { let t = t0; Date.now = () => t; try { return fn((d) => { t += d; }); } finally { Date.now = realNow; } };
+
+test('pen: 캔버스 위에서 펜으로 8px 넘게 그으면 onPen, 톡 누른 건 아니다', () => {
+  const e = penEnv();
+  const canvas = fakeEl('canvas', ['hwm_canvas'], fakeEl('div', ['workspace-leaf-content']));
+  e.w.down(e.pe(canvas, 100, 100));
+  e.w.move(e.pe(canvas, 103, 102));
+  assert.strictEqual(e.calls.length, 0, '3px 는 아직 획이 아니다');
+  e.w.move(e.pe(canvas, 140, 120));
+  assert.strictEqual(e.calls.length, 1);
+  e.w.up(e.pe(canvas, 140, 120));
+  e.w.move(e.pe(canvas, 200, 200));
+  assert.strictEqual(e.calls.length, 1, '펜을 뗀 뒤의 움직임(호버)은 아니다');
+});
+
+test('pen: 같은 획 안에서는 0.4초에 한 번만, 시간이 지나면 다시', () => {
+  withClock(1000000, (advance) => {
+    const e = penEnv();
+    const c = fakeEl('canvas');
+    e.w.down(e.pe(c, 0, 0));
+    e.w.move(e.pe(c, 50, 0));
+    e.w.move(e.pe(c, 60, 0));
+    e.w.move(e.pe(c, 70, 0));
+    assert.strictEqual(e.calls.length, 1);
+    advance(500);
+    e.w.move(e.pe(c, 80, 0));
+    assert.strictEqual(e.calls.length, 2);
+  });
+});
+
+test('pen: 손가락은 아니고, 빈 pointerType(안드로이드가 깎아 보낸 펜)은 펜으로 본다', () => {
+  const e = penEnv();
+  const c = fakeEl('canvas');
+  e.w.down(e.pe(c, 0, 0, 'touch'));
+  e.w.move(e.pe(c, 80, 0, 'touch'));
+  assert.strictEqual(e.calls.length, 0, '손가락 = 스크롤');
+  e.w.down(e.pe(c, 0, 0, 'mouse'));
+  e.w.move(e.pe(c, 80, 0, 'mouse'));
+  assert.strictEqual(e.calls.length, 0, '마우스는 타이핑 모션이 따로 없다');
+  e.w.down(e.pe(c, 0, 0, ''));
+  e.w.move(e.pe(c, 80, 0, ''));
+  assert.strictEqual(e.calls.length, 1);
+});
+
+test('pen: 그림판이 아닌 곳(글 · 그래프 · 아이콘 · 버튼 · 리본 · 보드)이나 고양이 위는 아니다', () => {
+  const e = penEnv();
+  const stroke = (el) => { e.w.down(e.pe(el, 0, 0)); e.w.move(e.pe(el, 90, 0)); e.w.up(e.pe(el, 90, 0)); };
+  stroke(fakeEl('div', ['cm-line'], fakeEl('div', ['cm-content'])));
+  stroke(fakeEl('canvas', [], fakeEl('div', ['graph-view-container'])));
+  stroke(fakeEl('svg', ['svg-icon'], fakeEl('div', ['clickable-icon'])));
+  stroke(fakeEl('svg', [], fakeEl('button')));
+  stroke(fakeEl('svg', [], fakeEl('div', ['workspace-ribbon'])));
+  stroke(fakeEl('canvas', [], fakeEl('div', ['canvas-wrapper'])));
+  stroke(fakeEl('canvas', [], fakeEl('div', ['kitcommit-stage'])));
+  assert.strictEqual(e.calls.length, 0);
+  const onCat = penEnv({ onCat: true });
+  onCat.w.down(onCat.pe(fakeEl('canvas'), 0, 0));
+  onCat.w.move(onCat.pe(fakeEl('canvas'), 90, 0));
+  assert.strictEqual(onCat.calls.length, 0, '고양이를 쓰다듬는 펜은 그림이 아니다');
+  // 일반 <svg> 그림판(그림 플러그인)은 된다
+  stroke(fakeEl('svg', ['ink-surface'], fakeEl('div', ['workspace-leaf-content'])));
+  assert.strictEqual(e.calls.length, 1);
+});
+
+test('pen: 설정으로 끌 수 있고, 기본은 켜짐', async () => {
+  const e = penEnv({ settings: { penTyping: false } });
+  const c = fakeEl('canvas');
+  e.w.down(e.pe(c, 0, 0));
+  e.w.move(e.pe(c, 90, 0));
+  assert.strictEqual(e.calls.length, 0);
+  assert.strictEqual(DEFAULT_SETTINGS.penTyping, true, '기본은 켜짐');
+  const { host } = await makeHost();
+  host.setSettings({ penTyping: false });
+  assert.strictEqual(host.settings.get('penTyping'), false);
+  host.setSettings({ penTyping: 'x' });
+  assert.strictEqual(host.settings.get('penTyping'), false, 'true/false 만');
+  for (const lang of ['ko', 'en', 'zh', 'ru']) for (const k of ['obs.penTyping', 'obs.penTypingDesc', 'wn.pen2113.t', 'wn.pen2113.d']) assert.ok(I18N.UI[lang][k], lang + ' ' + k);
+});
+
+test('stage.catAt: 고양이 · 말풍선 · 물건 위인지 무대 좌표로 묻는다 (무대 밖 · 숨김 · 함수 없음은 아니다)', () => {
+  const { PetStage } = require(path.join(src, 'plugin/stage'));
+  const st = new PetStage({ settings: { get: () => null } }, {});
+  const rect = { left: 100, top: 200, right: 900, bottom: 800 };
+  st.rect = () => rect;
+  const asked = [];
+  st.frame = { win: { __kcHit: (x, y) => { asked.push([x, y]); return x === 200; } } };
+  assert.strictEqual(st.catAt(300, 400), true);
+  assert.deepStrictEqual(asked[0], [200, 200], '무대 왼쪽 위를 뺀 좌표');
+  assert.strictEqual(st.catAt(50, 400), false, '무대 밖');
+  assert.strictEqual(asked.length, 1, '밖이면 묻지도 않는다');
+  st.hidden = true;
+  assert.strictEqual(st.catAt(300, 400), false, '숨김');
+  st.hidden = false;
+  st.frame = { win: {} };
+  assert.strictEqual(st.catAt(300, 400), false, '아직 펫 창이 준비 안 됨');
+});
+
+test('손글씨: 글자로 바뀌어 들어온 글도 타이핑과 똑같이 세고, 그 뒤에 쓴 글도 정상으로 센다 (붙여넣기 취급 아님)', () => {
+  // 손글씨 플러그인: 노트에 ![[그림.svg]] 블록을 넣고(editor 로), 인식이 끝나면 그 블록을 글자로 바꿔 넣는다(vault.modify)
+  // main.js flush() 가 usage.observe 에 주는 옵션(상한 · 몫)을 그대로 준다. 붙여넣기 몫(skip)은 없다
+  const u = new UsageTracker();
+  const P = '일기/2026-11-29.md';
+  const words = (n) => Array.from({ length: n }, (_, i) => 'слово' + (i % 7)).join(' ');
+  const embed = '\n![[handwriting/page-1.svg]]\n';
+  const obs = (text) => u.observe(P, measure(text), new Date(), { mtime: Date.now(), cap: 3000, linkCap: 30, budget: { c: 6000, l: 60, n: 10 } });
+  let text = words(60);
+  u.observe(P, measure(text), new Date(), { baseline: true });
+  obs((text += embed));
+  const conv = obs((text = text.replace(embed, '\n' + words(250) + '\n')));
+  assert.strictEqual(conv.dw, 248, '250단어 중 블록 링크가 이미 센 2단어만 빠진다');
+  assert.ok(conv.dc > 1400, '글자도 거의 다');
+  const after = obs((text += ' ' + words(30)));
+  assert.strictEqual(after.dw, 30, '변환 뒤에 이어 쓴 글이 삼켜지지 않는다');
+  // 한 번에 아주 많이 바뀌면 글자(경험치) 는 상한(3000)에서 멈춘다. 단어(하루 목표)는 글자 몫을 넘지 않는 한 그대로
+  const big = obs((text += '\n' + words(700)));
+  assert.strictEqual(big.dc, 3000);
+  assert.strictEqual(big.dw, 700);
+  assert.strictEqual(obs((text += '\n' + words(20))).dw, 20, '그다음 글은 정상');
+});
+
 (async () => {
   let fail = 0;
   for (const t of tests) {

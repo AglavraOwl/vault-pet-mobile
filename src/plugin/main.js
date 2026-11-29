@@ -19,6 +19,7 @@ const { Store, DEFAULT_SETTINGS, DEFAULT_PET_NAME } = require('./store');
 const { KitHost, STATE_DEFAULTS } = require('./host');
 const { KitFrame } = require('./frame');
 const { PetStage } = require('./stage');
+const { PenWatcher } = require('./pen');
 const { isLegacy, legacySummary, legacySettings, LEGACY_COSTUME } = require('./legacy');
 const { loadSafe, backupDaily, readJson } = require('./safedata');
 const { SyncBook } = require('./sync');
@@ -245,6 +246,10 @@ class KitSettingTab extends PluginSettingTab {
         );
     }
     new Setting(el)
+      .setName(t('obs.penTyping'))
+      .setDesc(t('obs.penTypingDesc'))
+      .addToggle((tg) => tg.setValue(p.settings.get('penTyping') !== false).onChange((v) => p.host.setSettings({ penTyping: v })));
+    new Setting(el)
       .setName(t('obs.touchBridge'))
       .setDesc(t('obs.touchBridgeDesc'))
       .addToggle((tg) =>
@@ -439,7 +444,12 @@ class KitCommitPlugin extends Plugin {
 
     // 키보드·마우스를 마지막으로 만진 때 (데스크톱판의 powerMonitor.getSystemIdleTime 자리)
     const touch = () => (this.lastInput = Date.now());
-    for (const ev of ['keydown', 'mousedown', 'wheel']) this.registerDomEvent(document, ev, touch, { capture: true, passive: true });
+    for (const ev of ['keydown', 'mousedown', 'wheel', 'pointerdown', 'touchstart']) this.registerDomEvent(document, ev, touch, { capture: true, passive: true });
+    // vault-pet-mobile: 펜으로 그림판에 획을 그으면 타이핑 모션 (plugin/pen.js)
+    this.pen = new PenWatcher(this);
+    this.registerDomEvent(document, 'pointerdown', (e) => this.pen.down(e), { capture: true, passive: true });
+    this.registerDomEvent(document, 'pointermove', (e) => this.pen.move(e), { capture: true, passive: true });
+    for (const ev of ['pointerup', 'pointercancel']) this.registerDomEvent(document, ev, (e) => this.pen.up(e), { capture: true, passive: true });
     this.registerDomEvent(document, 'mousemove', () => {
       const now = Date.now();
       if (now - this.lastInput > 2000) this.lastInput = now;
@@ -890,6 +900,12 @@ class KitCommitPlugin extends Plugin {
     this.lastType = now;
     window.clearTimeout(this.stopTimer);
     this.stopTimer = window.setTimeout(() => this.typeStop(), TYPE_STOP);
+  }
+
+  // 펜으로 그림판에 글씨를 쓰는 중 (vault-pet-mobile). 손으로 쓰는 동안 타이핑과 같은 모션이고, 졸지 않는다
+  onPen() {
+    this.lastInput = Date.now();
+    this.onType();
   }
 
   // 한 차례 쓰기를 마쳤다. 오래 썼으면 '다 썼다' 모션 (데스크톱판의 Stop hook)

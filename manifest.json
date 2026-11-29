@@ -1,7 +1,7 @@
 {
   "id": "vault-pet-mobile",
   "name": "Vault Pet Mobile",
-  "version": "2.11.2",
+  "version": "2.11.3",
   "minAppVersion": "1.5.0",
   "description": "Fork of Vault Pet that runs on mobile and tablets: a pixel cat with focus timer, to-do list, note map and quests. Adds a movable floor (bottom of the top pane or custom height) and keeps the cat in place when the keyboard opens.",
   "author": "Elliott Park",
