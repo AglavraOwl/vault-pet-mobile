@@ -78,6 +78,18 @@ pet.onConfig((c) => {
 
 // 트레이의 '자리 초기화'
 pet.onReset(() => {
+  // vault-pet-mobile: 꼬인 상호작용도 푼다 (끌던 것 · 쥔 물건 · 열려 있는 친구 카드). 터치에서 놓는 사건을 놓쳐 끌기가 남는 일이 있었다
+  dragging = false;
+  lifted = false;
+  press = null;
+  cursorDown = null;
+  if (held) {
+    if (held.o && held.o.el) held.o.el.classList.remove('held');
+    held = null;
+  }
+  document.body.classList.remove('dragging');
+  sprite.setHeld(null);
+  closeFriendCard(true);
   catX = homeX();
   catLift = 0;
   catVy = 0;
@@ -310,6 +322,7 @@ bubbleEl.addEventListener('click', () => {
 
 let catX = null; // 고양이 한가운데의 가로 자리(창 안 좌표). 첫 설정을 받으면 정한다
 let catLift = 0; // 바닥에서 떠 있는 높이(px). 들어 올렸거나 뛰어올랐을 때
+let airSince = 0; // vault-pet-mobile: 바닥에서 뜬 채로 있기 시작한 때 (performance.now). 오래 떠 있으면 다시 잡아 끌 수 있게 한다
 let catVy = 0;
 let lifted = false; // 사람이 들어 올린 뒤 바닥에 닿을 때까지 (장난감을 향해 뛴 건 아니다)
 let strollTo = null;
@@ -2656,6 +2669,7 @@ function loop() {
   stepFriend(dt, now);
   stepField(dt, now);
   stepFall(dt);
+  airSince = catLift > 0 ? airSince || performance.now() : 0;
   stepSwing(dt);
   // 끌려가는 중이거나 들렸다 떨어지는 중이면 걷지 않는다
   // 깜짝 이벤트(물어 오기)나 커서 사냥이 고양이를 쥐고 있으면 걷기·주우러 가기는 쉰다
@@ -2900,7 +2914,7 @@ canvas.addEventListener('mousedown', (e) => {
   if (held || e.button !== 0 || !isOverPet(e)) return;
   if (toy && toy.C && toy.C.overCat) return;
   // dx·dy: 고양이 한가운데·발밑에서 잡은 곳까지의 거리. 놀이 중에는 쓰다듬기만 되고 들어 올리지는 못한다
-  press = { x: e.screenX, y: e.screenY, dx: e.clientX - catX, dy: window.innerHeight - e.clientY - catLift, noDrag: !!toy || catLift > 0 };
+  press = { x: e.screenX, y: e.screenY, dx: e.clientX - catX, dy: window.innerHeight - e.clientY - catLift, noDrag: !!toy || (catLift > 0 && !(airSince && performance.now() - airSince > 1200)) };
 });
 
 window.addEventListener('mouseup', (e) => onMouseUp(e));
@@ -2987,6 +3001,8 @@ window.addEventListener('contextmenu', (e) => {
 
 // vault-pet-mobile: 옵시디언 쪽 터치 다리(plugin/touch.js)가 '이 자리가 고양이 · 말풍선 · 물건인가' 를 묻는 데 쓴다
 window.__kcHit = (x, y) => hoverTest({ clientX: x, clientY: y });
+// '레이아웃 진단' 명령이 보여 주는 고양이 쪽 값
+window.__kcState = () => ({ catX: Math.round(catX), catLift: Math.round(catLift), airMs: airSince ? Math.round(performance.now() - airSince) : 0, dragging, lifted, held: !!held, press: !!press, friendCard: !!fcard, frame: [window.innerWidth, window.innerHeight] });
 
 applyScale();
 resizeField();

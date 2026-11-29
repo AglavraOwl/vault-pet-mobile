@@ -324,6 +324,27 @@ class KitHost {
     this.send('pet:reset');
   }
 
+  closeMenu() {
+    const m = this.lastMenu;
+    this.lastMenu = null;
+    try {
+      if (m && typeof m.hide === 'function') m.hide();
+    } catch {
+      // 이미 닫힌 메뉴
+    }
+  }
+
+  // vault-pet-mobile: 꼬였을 때 한 번에 푼다. 열린 메뉴 닫기 · 누르던 터치 놓기 · 무대 다시 맞추기 · 고양이를 바닥으로 (친구 카드도 닫힌다: pet.js onReset)
+  resetUi() {
+    this.closeMenu();
+    const st = this.stage;
+    if (st) {
+      if (st.touch) st.touch.reset();
+      if (st.fit) st.fit(true);
+    }
+    this.resetPosition();
+  }
+
   hideFor(ms) {
     if (!this.stage) return;
     this.stopPlay(); // 안 보이는 채로 놀면서 배부름·기운이 깎이지 않게
@@ -478,6 +499,9 @@ class KitHost {
       }
     };
     add(menu, items);
+    // vault-pet-mobile: 열려 있는 메뉴를 기억해 둔다. 하우스(iframe) 안을 누르면 옵시디언 문서는 그 터치를 못 봐서 메뉴가 안 닫힌다 (closeMenu)
+    this.lastMenu = menu;
+    if (typeof menu.onHide === 'function') menu.onHide(() => { if (this.lastMenu === menu) this.lastMenu = null; });
     return menu;
   }
 

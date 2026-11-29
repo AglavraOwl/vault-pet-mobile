@@ -2718,25 +2718,26 @@ test('lp: LP 테이블은 장난감 코너 · 우클릭 장난감에서 감상 �
 /* ── vault-pet-mobile: 바닥 위치 · 키보드 ── */
 
 // 옵시디언 화면을 흉내 낸다: 작업 영역(.workspace) 안에 창(.workspace-tabs)들
-function stageEnv({ panes, mobile = false, w = 800, h = 1200, vvH = null, settings = {} }) {
+function stageEnv({ panes, mobile = false, w = 800, h = 1200, vvH = null, settings = {}, headers = [] }) {
   const R = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
-  const env = { w, h, vvH };
+  const env = { w, h, vvH, editable: true, timers: [], cleared: [] };
   const ws = () => R(0, 0, env.w, env.h); // 창 크기를 바꾸면 작업 영역도 따라 바뀐다
   const tabEls = panes.map((p) => ({ getBoundingClientRect: () => R(...p) }));
   const root = { getBoundingClientRect: ws, querySelectorAll: () => tabEls };
-  const wsEl = { getBoundingClientRect: ws, querySelectorAll: () => [] };
+  const wsEl = { getBoundingClientRect: ws, querySelectorAll: () => headers.map((hd) => ({ getBoundingClientRect: () => R(...hd) })) };
   const doc = {
     querySelector: (sel) => (sel === '.workspace' ? wsEl : sel === '.workspace-split.mod-root' ? root : null),
     body: { classList: { contains: (c) => c === 'is-mobile' && mobile } },
     documentElement: {},
+    get activeElement() { return env.editable ? { tagName: 'DIV', isContentEditable: true } : { tagName: 'BODY' }; },
   };
-  const win = { get innerWidth() { return env.w; }, get innerHeight() { return env.h; }, visualViewport: null };
+  const win = { get innerWidth() { return env.w; }, get innerHeight() { return env.h; }, visualViewport: null, setTimeout: (fn, ms) => { env.timers.push({ fn, ms }); return env.timers.length; }, clearTimeout: (id) => env.cleared.push(id), setInterval: () => 1, clearInterval() {} };
   Object.defineProperty(win, 'visualViewport', { get: () => (env.vvH == null ? null : { height: env.vvH }) });
   const base = { floorMode: 'window', floorPct: 50, floorKeyboard: true, ...settings };
   const plugin = { settings: { get: (k) => base[k] } };
   const { PetStage } = require(path.join(src, 'plugin/stage'));
-  const stage = new PetStage(plugin, {});
-  stage.el = { style: {} };
+  const stage = new PetStage(plugin, { detachPet() {} });
+  stage.el = { style: {}, remove() {} };
   return { stage, env, base, run(fn) { const d = globalThis.document, w2 = globalThis.window; globalThis.document = doc; globalThis.window = win; try { return fn(); } finally { globalThis.document = d; globalThis.window = w2; } } };
 }
 
@@ -3229,6 +3230,167 @@ test('펜 멈춤: 설정값은 2~20초로 묶고, 없거나 이상하면 5초', 
   host.setSettings({ penStopSec: 'x' });
   assert.strictEqual(host.settings.get('penStopSec'), 2, '엉뚱한 값은 무시');
   for (const lang of ['ko', 'en', 'zh', 'ru']) for (const k of ['obs.penStop', 'obs.penStopDesc', 'wn.penstop2114.t', 'wn.penstop2114.d']) assert.ok(I18N.UI[lang][k], lang + ' ' + k);
+});
+
+/* ── vault-pet-mobile 2.11.5: 하우스 위 터치 · 놓친 터치 · 키보드 기준 · 적용된 무대 자리 ── */
+
+test('touch 다리: 하우스(iframe) 위에서 시작한 터치도 받고, iframe 좌표를 옵시디언 화면 좌표로 옮긴다', () => {
+  const t = bridgeEnv();
+  const frameEl = { getBoundingClientRect: () => ({ left: 100, top: 300 }) };
+  const e = t.ev(t.T(50, 60));
+  t.run(() => t.b.start(e, frameEl));
+  assert.ok(e.prevented && e.stopped, '하우스 위에서도 고양이 터치는 삼킨다');
+  assert.deepStrictEqual(t.env.lastHit, [50, 160], 'iframe (50,60) = 화면 (150,360) = 무대 (50,160)');
+  t.run(() => t.b.move(t.ev(t.T(90, 100))));
+  t.run(() => t.b.end(t.ev(t.T(90, 100)), false));
+  const moves = t.log.filter((l) => l.type === 'mousemove');
+  assert.deepStrictEqual([moves[1].x, moves[1].y], [90, 200], '끌 때도 iframe 오프셋을 더한다');
+  assert.strictEqual(t.log[t.log.length - 1].type, 'mouseup');
+  // 고양이가 아닌 하우스 자리는 하우스가 그대로 받는다
+  const miss = bridgeEnv({ hit: false });
+  const e2 = miss.ev(miss.T(50, 60));
+  miss.run(() => miss.b.start(e2, frameEl));
+  assert.ok(!e2.prevented && miss.log.length === 0);
+});
+
+test('touch 다리: 놓친 touchend 로 터치가 남아 있어도 새 터치를 받는다 (고양이가 눌러도 반응 없던 것)', () => {
+  const t = bridgeEnv();
+  t.run(() => t.b.start(t.ev(t.T(300, 400, 1))));
+  assert.ok(t.b.tp);
+  t.log.length = 0;
+  // 옛 터치의 touchend 는 오지 않았고, 지금 눌린 손가락은 새 것 하나뿐
+  const e = t.ev(t.T(320, 420, 5));
+  t.run(() => t.b.start(e));
+  assert.ok(e.prevented, '새 터치를 받는다');
+  assert.strictEqual(types(t.log), 'mouseup,mousemove,mousedown', '옛 것은 놓고 새로 시작');
+  assert.strictEqual(t.b.tp.id, 5);
+  // 손가락이 둘 눌려 있으면(진짜로 누르는 중) 새 터치는 지나간다
+  const m = bridgeEnv();
+  m.run(() => m.b.start(m.ev(m.T(300, 400, 1))));
+  m.log.length = 0;
+  const e2 = m.ev(m.T(320, 420, 2), m.T(300, 400, 1));
+  m.run(() => m.b.start(e2));
+  assert.ok(!e2.prevented && m.log.length === 0);
+  assert.strictEqual(m.b.tp.id, 1);
+});
+
+test('touch 다리: 다른 문서(옵시디언 ↔ 하우스 iframe)가 보낸 같은 번호의 움직임은 내 터치가 아니다', () => {
+  const t = bridgeEnv();
+  const docA = {};
+  const docB = {};
+  const withDoc = (e, doc) => Object.assign(e, { target: { ownerDocument: doc } });
+  t.run(() => t.b.start(withDoc(t.ev(t.T(300, 400, 0)), docA)));
+  t.log.length = 0;
+  t.run(() => t.b.move(withDoc(t.ev(t.T(400, 500, 0)), docB)));
+  assert.strictEqual(t.log.length, 0, '다른 문서의 사건은 무시');
+  t.run(() => t.b.move(withDoc(t.ev(t.T(400, 500, 0)), docA)));
+  assert.strictEqual(types(t.log), 'mousemove');
+});
+
+test('stage.rect(): 실제로 적용된 무대 자리를 돌려준다 (레이아웃이 바뀌어도 맞추기 전에는 그대로)', () => {
+  const panes = [[0, 0, 800, 600], [0, 600, 800, 600]];
+  const e = stageEnv({ panes, mobile: false, settings: { floorMode: 'topPane' } });
+  e.run(() => e.stage.fit());
+  assert.strictEqual(e.run(() => e.stage.rect()).bottom, 600);
+  panes[0][3] = 500; // 위 창이 줄었다 (관찰자가 못 보는 변화)
+  assert.strictEqual(e.run(() => e.stage.computeRect()).bottom, 500, '새로 재면 500');
+  assert.strictEqual(e.run(() => e.stage.rect()).bottom, 600, '고양이가 실제로 그려진 자리(600)로 눌림 판정을 해야 맞는다');
+  e.run(() => e.stage.fit());
+  assert.strictEqual(e.run(() => e.stage.rect()).bottom, 500);
+});
+
+test('stage 키보드: 한 걸음씩 올라오는 키보드도 알아보고, 글자 칸에 포커스가 없으면 고정하지 않는다', () => {
+  const e = stageEnv({ panes: [], mobile: true });
+  e.run(() => e.stage.fit());
+  assert.strictEqual(e.stage.el.style.height, '1200px');
+  for (const h of [1110, 1020, 930, 840]) {
+    e.env.h = h;
+    e.run(() => e.stage.fit());
+  }
+  assert.strictEqual(e.stage.kbd, true, '기준이 따라 내려가지 않는다');
+  assert.strictEqual(e.stage.el.style.height, '1200px', '무대는 그대로');
+  assert.strictEqual(e.stage.stable.h, 1200);
+  // 키보드가 내려갔다
+  e.env.h = 1200;
+  e.run(() => e.stage.fit());
+  assert.strictEqual(e.stage.kbd, false);
+  // 글자 칸에 포커스가 없으면 창이 줄어도 키보드로 보지 않는다 (예: 분할 화면 모드로 창 크기가 바뀜)
+  e.env.editable = false;
+  e.env.h = 700;
+  e.run(() => e.stage.fit());
+  assert.strictEqual(e.stage.kbd, false);
+  assert.strictEqual(e.stage.el.style.height, '700px');
+  assert.strictEqual(e.stage.stable.h, 700, '포커스가 없을 때는 새 크기가 기준');
+});
+
+test('stage: fit() 은 값이 같으면 스타일을 다시 쓰지 않고, fitSoon() 은 바로 + 두 번 더 맞추고, 닫을 때 타이머를 치운다', () => {
+  const e = stageEnv({ panes: [] });
+  const writes = [];
+  e.stage.el = { style: new Proxy({}, { set(t, k, v) { writes.push(k); t[k] = v; return true; } }), remove() {} };
+  e.run(() => e.stage.fit());
+  const first = writes.length;
+  assert.ok(first >= 4);
+  e.run(() => e.stage.fit());
+  assert.strictEqual(writes.length, first, '같은 값이면 쓰지 않는다 (1초마다 맞춰도 레이아웃을 흔들지 않는다)');
+  e.run(() => e.stage.fitSoon());
+  assert.strictEqual(e.env.timers.length, 2, '150ms · 500ms 뒤에 다시');
+  assert.strictEqual(e.stage.timers.size, 2);
+  e.run(() => e.env.timers[0].fn());
+  assert.strictEqual(e.stage.timers.size, 1);
+  e.run(() => e.stage.unmount());
+  assert.strictEqual(e.stage.timers.size, 0, '닫으면 타이머를 치운다');
+  assert.ok(e.env.cleared.length >= 1);
+});
+
+test('stage 윗변: 터치 기기에서는 맨 위 탭 바와 노트 머리줄 아래부터 (카드가 탭 닫기 버튼을 덮지 않게), 아래 창 머리줄은 상관없다', () => {
+  const headers = [[0, 0, 800, 40], [0, 40, 800, 44], [0, 700, 800, 40]];
+  const touch = stageEnv({ panes: [], mobile: true, headers });
+  touch.run(() => touch.stage.fit());
+  assert.strictEqual(touch.stage.dragInset, 84);
+  assert.strictEqual(touch.stage.el.style.top, '84px');
+  const desktop = stageEnv({ panes: [], mobile: false });
+  desktop.run(() => desktop.stage.fit());
+  assert.strictEqual(desktop.stage.dragInset, 0, '데스크톱은 예전 그대로');
+  const off = stageEnv({ panes: [], mobile: true, headers: [], settings: { touchBridge: false } });
+  off.run(() => off.stage.fit());
+  assert.strictEqual(off.stage.dragInset, 0);
+});
+
+test('host: 열린 옵시디언 메뉴를 기억해 closeMenu 로 닫고, resetUi 는 메뉴 · 터치 · 무대 · 고양이를 한 번에 푼다', () => {
+  const { host, sent } = makeHost();
+  let hid = 0;
+  host.lastMenu = { hide() { hid++; } };
+  host.closeMenu();
+  assert.strictEqual(hid, 1);
+  assert.strictEqual(host.lastMenu, null);
+  host.closeMenu();
+  assert.strictEqual(hid, 1, '이미 닫혔으면 다시 부르지 않는다');
+  const m = host.buildMenu([{ title: 'x', click() {} }]);
+  assert.strictEqual(host.lastMenu, m, '만든 메뉴를 기억한다');
+  host.lastMenu = { hide() { hid++; } };
+  let touchReset = 0;
+  const fits = [];
+  host.stage = { touch: { reset: () => touchReset++ }, fit: (f) => fits.push(f), setInteractive() {}, visible: () => true, setHidden() {}, lastMouse: () => ({ x: 1, y: 1 }) };
+  sent.length = 0;
+  host.resetUi();
+  assert.strictEqual(hid, 2);
+  assert.strictEqual(touchReset, 1);
+  assert.deepStrictEqual(fits, [true], '강제로 다시 맞춘다');
+  assert.ok(sent.some(([ch]) => ch === 'pet:reset'), '고양이를 바닥으로');
+});
+
+test('2.11.5 연결: 하우스 창에 터치 다리 · 메뉴 닫기, 명령 둘, 초기화가 친구 카드도 닫고, 오래 뜬 고양이는 다시 끌 수 있다', () => {
+  const fs = require('fs');
+  const main = fs.readFileSync(path.join(src, 'plugin/main.js'), 'utf8');
+  assert.ok(main.includes("st.touch.start(e, this.frame && this.frame.iframe)"), '하우스 iframe 에 다리');
+  assert.ok(/fw\.addEventListener\('mousedown', \(\) => this\.plugin\.host\.closeMenu\(\)/.test(main));
+  assert.ok(main.includes("cmd('fix-stuck'") && main.includes("cmd('layout-debug'"));
+  const pet = fs.readFileSync(path.join(src, 'kit/pet.js'), 'utf8');
+  const reset = /pet\.onReset\(\(\) => \{[\s\S]*?\n\}\);/.exec(pet)[0];
+  assert.ok(reset.includes('closeFriendCard(true)') && reset.includes('dragging = false') && reset.includes('lifted = false'), '초기화가 꼬인 상태를 푼다');
+  assert.ok(/noDrag: !!toy \|\| \(catLift > 0 && !\(airSince && performance\.now\(\) - airSince > 1200\)\)/.test(pet), '1.2초 넘게 떠 있으면 잡아 끌 수 있다');
+  assert.ok(pet.includes('window.__kcState'));
+  for (const lang of ['ko', 'en', 'zh', 'ru']) for (const k of ['obs.cmd.fixStuck', 'obs.fixStuckDone', 'obs.cmd.layoutDebug', 'wn.fix2115.t', 'wn.fix2115.d']) assert.ok(I18N.UI[lang][k], lang + ' ' + k);
 });
 
 (async () => {

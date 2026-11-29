@@ -1,5 +1,5 @@
 /*
- * Vault Pet 2.11.4 — Obsidian plugin (built 2026-11-29)
+ * Vault Pet 2.11.5 — Obsidian plugin (built 2026-11-29)
  * 옵시디언에 글을 쓸수록 자라는 도트 고양이. 소스: src/ (node scripts/build.js 로 이 파일을 만든다)
  * 비공식 팬메이드. Anthropic 과 관련이 없습니다.
  */
@@ -5723,6 +5723,27 @@ class KitHost {
     this.send('pet:reset');
   }
 
+  closeMenu() {
+    const m = this.lastMenu;
+    this.lastMenu = null;
+    try {
+      if (m && typeof m.hide === 'function') m.hide();
+    } catch {
+      // 이미 닫힌 메뉴
+    }
+  }
+
+  // vault-pet-mobile: 꼬였을 때 한 번에 푼다. 열린 메뉴 닫기 · 누르던 터치 놓기 · 무대 다시 맞추기 · 고양이를 바닥으로 (친구 카드도 닫힌다: pet.js onReset)
+  resetUi() {
+    this.closeMenu();
+    const st = this.stage;
+    if (st) {
+      if (st.touch) st.touch.reset();
+      if (st.fit) st.fit(true);
+    }
+    this.resetPosition();
+  }
+
   hideFor(ms) {
     if (!this.stage) return;
     this.stopPlay(); // 안 보이는 채로 놀면서 배부름·기운이 깎이지 않게
@@ -5877,6 +5898,9 @@ class KitHost {
       }
     };
     add(menu, items);
+    // vault-pet-mobile: 열려 있는 메뉴를 기억해 둔다. 하우스(iframe) 안을 누르면 옵시디언 문서는 그 터치를 못 봐서 메뉴가 안 닫힌다 (closeMenu)
+    this.lastMenu = menu;
+    if (typeof menu.onHide === 'function') menu.onHide(() => { if (this.lastMenu === menu) this.lastMenu = null; });
     return menu;
   }
 
@@ -8355,6 +8379,19 @@ class HouseView extends ItemView {
     fw.addEventListener('mousedown', () => {
       if (ws.getActiveViewOfType(HouseView) !== this) ws.setActiveLeaf(this.leaf, { focus: false });
     }, { capture: true });
+    // vault-pet-mobile: 하우스가 탭으로 열려 있으면 그 iframe 이 터치를 먼저 받아서 옵시디언 문서의 터치 다리(stage.touch)가 못 본다.
+    // 그러면 고양이가 하우스 위에서 터치에 반응하지 않는다. 같은 다리를 하우스 창에도 달아서, 이 iframe 의 좌표를 옵시디언 화면 좌표로 옮겨 넘긴다.
+    // 또 하우스 안을 누르면 옵시디언 문서는 그걸 못 봐서 열려 있던 메뉴가 안 닫힌다. 여기서 닫아 준다
+    const bridge = { capture: true, passive: false };
+    fw.addEventListener('touchstart', (e) => {
+      this.plugin.host.closeMenu();
+      const st = this.plugin.stage;
+      if (st) st.touch.start(e, this.frame && this.frame.iframe);
+    }, bridge);
+    fw.addEventListener('touchmove', (e) => { const st = this.plugin.stage; if (st) st.touch.move(e); }, bridge);
+    fw.addEventListener('touchend', (e) => { const st = this.plugin.stage; if (st) st.touch.end(e, false); }, bridge);
+    fw.addEventListener('touchcancel', (e) => { const st = this.plugin.stage; if (st) st.touch.end(e, true); }, bridge);
+    fw.addEventListener('mousedown', () => this.plugin.host.closeMenu(), { capture: true });
     fw.addEventListener('keydown', (e) => {
       if (['Control', 'Meta', 'Alt', 'Shift'].includes(e.key)) return;
       if (!(e.ctrlKey || e.metaKey || e.altKey) && !/^F\d+$/.test(e.key)) return;
@@ -8744,6 +8781,11 @@ class KitCommitPlugin extends Plugin {
     cmd('toggle-pet', 'obs.cmd.toggle', () => (this.settings.get('showPet') ? this.host.turnOff() : this.host.showPet()));
     cmd('hide-hour', 'obs.cmd.hide', () => this.host.hideFor(60 * MIN));
     cmd('reset-position', 'obs.cmd.position', () => this.host.resetPosition());
+    cmd('fix-stuck', 'obs.cmd.fixStuck', () => {
+      this.host.resetUi();
+      new Notice(T().t('obs.fixStuckDone'));
+    });
+    cmd('layout-debug', 'obs.cmd.layoutDebug', () => this.showLayoutDebug());
     cmd('stop-play', 'obs.cmd.stopPlay', () => this.host.stopPlay());
     // 집중 시간 (1.5.0)
     cmd('focus-start', 'focus.cmdStart', () => this.host.focusStart(this.host.goals.focusLength()));
@@ -9397,6 +9439,23 @@ class KitCommitPlugin extends Plugin {
     }
   }
 
+  // vault-pet-mobile: 키보드 · 바닥 · 터치가 이상할 때 보내 줄 숫자. 알림으로 보여 주고 클립보드에도 넣는다
+  async showLayoutDebug() {
+    const info = this.stage ? this.stage.debugInfo() : { stage: 'not mounted' };
+    info.version = this.manifest.version;
+    info.settings = Object.fromEntries(['floorMode', 'floorPct', 'floorKeyboard', 'touchBridge', 'penTyping', 'penStopSec'].map((k) => [k, this.settings.get(k)]));
+    const text = JSON.stringify(info);
+    console.log('[Vault Pet Mobile] layout', info);
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {
+      // 클립보드를 못 쓰는 환경
+    }
+    new Notice(`Vault Pet Mobile layout${copied ? ' (copied to clipboard)' : ''}:\n${text}`, 30000);
+  }
+
   async copyImage(dataUrl) {
     try {
       const blob = await this.pngBlob(dataUrl);
@@ -9850,6 +9909,9 @@ const { TouchBridge } = require('./touch');
 // 고양이가 걸을 가로 폭이 이보다 좁아지면 (사이드바를 아주 넓힌 때) 예전처럼 작업 영역 전체를 쓴다
 const MIN_LANE = 240;
 
+// 글자 칸에 포커스가 있을 때 보이는 아래쪽이 기준보다 이만큼 넘게 올라가면 소프트 키보드로 본다. 포커스가 있을 때만 보므로 작아도 안전하다 (한 걸음씩 올라오는 키보드의 첫 걸음도 잡는다)
+const KBD_MIN_PX = 48;
+
 class PetStage {
   constructor(plugin, host) {
     this.plugin = plugin;
@@ -9863,6 +9925,7 @@ class PetStage {
     this.lastRect = null; // vault-pet-mobile: 마지막으로 적용한 무대 자리 (키보드가 올라와 있는 동안 이 자리를 지킨다)
     this.stable = null; // 키보드가 없을 때의 화면 크기 { w, h }
     this.kbd = false; // 소프트 키보드가 올라와 있다
+    this.timers = new Set(); // later() 가 건 타이머 (무대를 닫을 때 치운다)
     this.dragInset = 0; // 무대 윗변을 내릴 만큼 (맨 위 탭 바 높이, measureDragInset)
     this.cleanup = [];
   }
@@ -9927,18 +9990,30 @@ class PetStage {
       if (sb) ro.observe(sb);
       this.cleanup.push(() => ro.disconnect());
     }
-    on(window, 'resize', () => this.fit());
-    if (window.visualViewport) on(window.visualViewport, 'resize', () => this.fit());
+    on(window, 'resize', () => this.fitSoon());
+    if (window.visualViewport) on(window.visualViewport, 'resize', () => this.fitSoon());
+    // 소프트 키보드는 글자 칸에 포커스가 가고 빠질 때 올라오고 내려온다. 그 뒤 레이아웃이 자리 잡을 때까지 몇 번 다시 맞춘다
+    on(doc, 'focusin', () => this.fitSoon());
+    on(doc, 'focusout', () => this.fitSoon());
+    // 사건을 놓쳐도 1초 안에는 제자리를 찾는다 (모바일만). 작업 영역은 그대로인데 창들의 높이만 바뀐 경우처럼 관찰자가 못 보는 변화가 있다
+    if (doc.body.classList.contains('is-mobile')) {
+      const wd = window.setInterval(() => {
+        if (!this.hidden) this.fit();
+      }, 1000);
+      this.cleanup.push(() => window.clearInterval(wd));
+    }
     // 탭 바가 생기거나 사라지면 무대 윗변도 다시 잡는다 (작업 영역 크기는 그대로라 위 관찰자로는 모른다)
     const wsp = this.plugin.app && this.plugin.app.workspace;
     if (wsp && wsp.on) {
-      const ref = wsp.on('layout-change', () => this.fit());
+      const ref = wsp.on('layout-change', () => this.fitSoon());
       this.cleanup.push(() => wsp.offref(ref));
     }
   }
 
   unmount() {
     this.touch.reset();
+    for (const id of this.timers) window.clearTimeout(id);
+    this.timers.clear();
     for (const f of this.cleanup) f();
     this.cleanup = [];
     this.host.detachPet();
@@ -9952,7 +10027,7 @@ class PetStage {
   // 윗변은 맨 위 탭 바 아래. 제목 표시줄을 숨긴 창에서는 탭 바 빈 곳이 창을 끄는 자리(app-region: drag)인데,
   // 무대가 그 위를 덮으면 pointer-events: none 이어도 창 옮기기·더블클릭 최대화가 막힌다 (이슈 #2)
   rect() {
-    return this.kbd && this.lastRect ? this.lastRect : this.computeRect();
+    return this.lastRect || this.computeRect();
   }
 
   // vault-pet-mobile: 바닥(무대 아랫변)을 설정(floorMode)에 따라 옮긴다.
@@ -9988,7 +10063,15 @@ class PetStage {
     return Math.min(...rects.filter((r) => r.top <= top + 4).map((r) => r.bottom));
   }
 
-  // 소프트 키보드가 올라와 화면이 줄었나 (모바일 옵시디언만). 올라와 있으면 무대 크기를 건드리지 않는다
+  // 글자 칸(편집기 · 입력 칸)에 포커스가 있나. 소프트 키보드는 그럴 때만 올라온다
+  editableFocused() {
+    const a = document.activeElement;
+    return !!(a && (['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName) || a.isContentEditable));
+  }
+
+  // 소프트 키보드가 올라와 화면이 줄었나 (모바일 옵시디언만). 올라와 있으면 무대 크기를 건드리지 않는다.
+  //  - 글자 칸에 포커스가 있고, 보이는 아래쪽(창 · visualViewport · 작업 영역 아랫변 중 가장 위)이 기준보다 KBD_MIN_PX(48px) 넘게 올라갔을 때만
+  //  - 글자 칸에 포커스가 있는 동안은 기준이 내려가지 않는다. 키보드가 한 걸음씩(사건마다 조금씩) 올라오면 기준이 따라 내려가서 못 알아채던 것을 막는다
   keyboardHold() {
     this.kbd = false;
     const on = this.plugin.settings && this.plugin.settings.get('floorKeyboard');
@@ -9997,14 +10080,17 @@ class PetStage {
       return false;
     }
     const vv = window.visualViewport;
+    const wsEl = document.querySelector('.workspace');
+    const wsBottom = wsEl && wsEl.getBoundingClientRect ? wsEl.getBoundingClientRect().bottom : Infinity;
     const w = window.innerWidth;
-    const h = Math.round(vv ? Math.min(window.innerHeight, vv.height) : window.innerHeight);
+    const h = Math.round(Math.min(window.innerHeight, vv ? vv.height : Infinity, wsBottom));
     const st = this.stable;
-    if (st && st.w === w && h < st.h - 120 && this.lastRect) {
+    const typing = this.editableFocused();
+    if (st && st.w === w && typing && h < st.h - KBD_MIN_PX && this.lastRect) {
       this.kbd = true;
       return true;
     }
-    this.stable = { w, h };
+    this.stable = typing && st && st.w === w ? { w, h: Math.max(st.h, h) } : { w, h };
     return false;
   }
 
@@ -10039,16 +10125,24 @@ class PetStage {
     return { left: 0, top: 0, width: window.innerWidth, height: h, right: window.innerWidth, bottom: h };
   }
 
-  // 작업 영역 윗변에 붙은 창 끄는 자리(탭 바)의 높이. 스타일을 읽어야 해서 마우스가 움직일 때마다가 아니라 fit() 때만 잰다
+  // 작업 영역 윗변에 붙은 창 끄는 자리(탭 바)의 높이. 스타일을 읽어야 해서 마우스가 움직일 때마다가 아니라 fit() 때만 잰다.
+  // vault-pet-mobile: 터치 기기에서는 맨 위 탭 바와 노트 머리줄(뒤로 · 앞으로 · 제목 · ⋮)을 덮지 않는다. 친구 카드 · 말풍선이 그 위를 덮으면
+  // 탭 닫기 · 메뉴 버튼이 막혀 버린다. 데스크톱은 예전처럼 창 끄는 자리(app-region: drag)만 비킨다
   measureDragInset() {
     const ws = document.querySelector('.workspace');
     if (!ws) return 0;
     const top = ws.getBoundingClientRect().top;
+    const touch = this.touchOnly();
     let inset = 0;
-    for (const el of ws.querySelectorAll('.workspace-tab-header-container')) {
+    for (const el of ws.querySelectorAll(touch ? '.workspace-tab-header-container, .view-header' : '.workspace-tab-header-container')) {
       const r = el.getBoundingClientRect();
-      if (!r.width || !r.height || r.top > top + 4) continue;
-      if (getComputedStyle(el).webkitAppRegion !== 'drag') continue;
+      if (!r.width || !r.height) continue;
+      if (touch) {
+        if (r.top > top + 120) continue; // 위쪽 줄의 머리줄만 (아래 창의 머리줄은 아니다)
+      } else {
+        if (r.top > top + 4) continue;
+        if (getComputedStyle(el).webkitAppRegion !== 'drag') continue;
+      }
       inset = Math.max(inset, r.bottom - top);
     }
     return inset;
@@ -10056,12 +10150,57 @@ class PetStage {
 
   fit(force = false) {
     if (!this.el) return;
-    if (force) this.kbd = false;
-    else if (this.keyboardHold()) return;
+    if (force) {
+      this.kbd = false;
+      this.stable = null;
+    } else if (this.keyboardHold()) return;
     this.dragInset = this.measureDragInset();
     const r = this.computeRect();
     this.lastRect = r;
-    Object.assign(this.el.style, { left: `${Math.round(r.left)}px`, top: `${Math.round(r.top)}px`, width: `${Math.round(r.width)}px`, height: `${Math.round(r.height)}px` });
+    const next = { left: `${Math.round(r.left)}px`, top: `${Math.round(r.top)}px`, width: `${Math.round(r.width)}px`, height: `${Math.round(r.height)}px` };
+    const st = this.el.style;
+    if (st.left !== next.left || st.top !== next.top || st.width !== next.width || st.height !== next.height) Object.assign(st, next);
+  }
+
+  later(fn, ms) {
+    const id = window.setTimeout(() => {
+      this.timers.delete(id);
+      fn();
+    }, ms);
+    this.timers.add(id);
+  }
+
+  // 크기가 바뀌는 사건 직후에 바로 맞추고, 레이아웃이 자리 잡은 뒤에 두 번 더 맞춘다 (키보드가 내려갈 때 창들이 제 크기를 늦게 찾는다)
+  fitSoon() {
+    this.fit();
+    this.later(() => this.fit(), 150);
+    this.later(() => this.fit(), 500);
+  }
+
+  // '레이아웃 진단' 명령이 보여 주는 값. 키보드 · 바닥이 이상할 때 이 숫자를 알려 주면 원인을 찾을 수 있다
+  debugInfo() {
+    const rr = (r) => (r ? [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)] : null);
+    const box = (el) => (el && el.getBoundingClientRect ? rr(el.getBoundingClientRect()) : null);
+    const vv = window.visualViewport;
+    const cl = document.body.classList;
+    const pet = this.frame && this.frame.win && typeof this.frame.win.__kcState === 'function' ? this.frame.win.__kcState() : null;
+    return {
+      device: ['is-mobile', 'is-tablet', 'is-phone'].filter((c) => cl.contains(c)).join(' ') || 'desktop',
+      window: [window.innerWidth, window.innerHeight],
+      visualViewport: vv ? [Math.round(vv.width), Math.round(vv.height)] : null,
+      workspace: box(document.querySelector('.workspace')),
+      overlayApplied: rr(this.lastRect),
+      overlayElement: box(this.el),
+      overlayIfRefit: rr(this.computeRect()),
+      floorMode: this.plugin.settings ? this.plugin.settings.get('floorMode') : null,
+      topPaneBottom: this.topPaneBottom(),
+      dragInset: this.dragInset,
+      keyboardHold: this.kbd,
+      keyboardBaseline: this.stable,
+      editableFocused: this.editableFocused(),
+      touchActive: !!(this.touch && this.touch.tp),
+      cat: pet,
+    };
   }
 
   forward(e) {
@@ -10645,14 +10784,18 @@ __defs["plugin/touch"] = function (module, exports, require) {
 // 왜 필요한가: 고양이 끌기 · 쓰다듬기 · 더블클릭 · 우클릭은 전부 mousedown / mousemove / mouseup / dblclick / contextmenu 로 만들어져 있다.
 // 안드로이드 웹뷰는 손가락 · 펜을 끌면 마우스 사건을 보내지 않고 화면을 스크롤하는 동작(pan)으로 가져간다. 그래서 톡 · 길게 누르기는 되는데 끌기는 안 됐다.
 // 펫 무대(iframe)는 pointer-events: none 이라 옵시디언 쪽 문서가 터치를 받는다. 여기서 touchstart 를 먼저 보고:
-//   - 고양이 · 말풍선 · 바닥 물건 위에서 시작했으면 삼켜서(preventDefault) 노트가 스크롤되거나 커서가 옮겨 가지 않게 하고,
+//   - 고양이 · 말풍선 · 친구 카드 · 바닥 물건 위에서 시작했으면 삼켜서(preventDefault) 노트가 스크롤되거나 커서가 옮겨 가지 않게 하고,
 //   - 같은 순서로 마우스 사건을 펫 창 안에 흘려 넣는다. 펫 코드(src/kit/pet.js)는 그대로 쓴다.
 // 그 밖의 자리는 건드리지 않는다 (노트 스크롤 · 글쓰기는 그대로).
+//
+// 하우스(탭으로 열린 iframe) 위에서 시작한 터치는 옵시디언 문서가 아니라 그 iframe 문서가 받는다. 그래서 하우스 창에도 같은 다리를 달고
+// (main.js HouseView), 그 iframe 의 좌표를 옵시디언 화면 좌표로 옮겨서 넘긴다 (frameEl).
 
 const SLOP = 10; // px. 이 안에서 움직이면 아직 '톡'이다 (손가락 떨림). 넘으면 끌기
 const LONG_MS = 500; // 이만큼 가만히 누르고 있으면 우클릭 메뉴
 const DBL_MS = 320; // 두 번 톡 사이 (더블클릭 = 하우스 열기)
 const DBL_PX = 40;
+const ZERO = { left: 0, top: 0 };
 
 class TouchBridge {
   constructor(stage) {
@@ -10674,6 +10817,15 @@ class TouchBridge {
   find(list, id) {
     for (let i = 0; i < list.length; i++) if (list[i].identifier === id) return list[i];
     return null;
+  }
+
+  // 터치를 받은 문서가 iframe(하우스) 이면 그 iframe 이 옵시디언 화면 어디에 있는지
+  offset(frameEl) {
+    try {
+      return frameEl && frameEl.getBoundingClientRect ? frameEl.getBoundingClientRect() : ZERO;
+    } catch {
+      return ZERO;
+    }
   }
 
   // 펫 창 안에서 사건을 받을 요소. 말풍선 · 친구 카드처럼 자기 요소가 있으면 그것, 아니면 고양이 캔버스
@@ -10706,29 +10858,42 @@ class TouchBridge {
     }
   }
 
-  start(e) {
-    if (!this.enabled() || this.tp || !e.touches || e.touches.length !== 1) return;
+  // frameEl: 이 터치를 받은 문서가 iframe(하우스) 이면 그 iframe 요소. 옵시디언 문서면 비운다
+  start(e, frameEl) {
+    if (!this.enabled() || !e.touches) return;
+    if (this.tp) {
+      // 눌려 있는 손가락이 새 손가락 하나뿐이면 옛 터치는 끝난 것이다 (touchend 를 놓쳤다: 키보드 · 메뉴 · 화면 전환).
+      // 그대로 두면 다리가 영영 새 터치를 안 받아서 고양이가 눌러도 반응이 없다
+      if (e.touches.length === 1) this.reset();
+      else return;
+    }
+    if (e.touches.length !== 1) return;
     const W = this.frameWin();
     if (!W || typeof W.__kcHit !== 'function') return;
     const t = e.changedTouches[0];
+    const off = this.offset(frameEl);
+    const cx = t.clientX + off.left; // 옵시디언 화면 좌표
+    const cy = t.clientY + off.top;
     const r = this.stage.rect();
-    if (t.clientX < r.left || t.clientX >= r.right || t.clientY < r.top || t.clientY >= r.bottom) return;
-    const x = t.clientX - r.left;
-    const y = t.clientY - r.top;
+    if (cx < r.left || cx >= r.right || cy < r.top || cy >= r.bottom) return;
+    const x = cx - r.left;
+    const y = cy - r.top;
     let hit = false;
     try {
       hit = !!W.__kcHit(x, y);
     } catch {
       return;
     }
-    if (!hit) return; // 고양이가 아닌 곳: 옵시디언이 그대로 받는다
+    if (!hit) return; // 고양이가 아닌 곳: 그대로 지나간다
     if (e.cancelable) e.preventDefault();
     e.stopPropagation();
-    this.stage.mouse = { x: t.clientX, y: t.clientY };
+    this.stage.mouse = { x: cx, y: cy };
     const tp = {
       id: t.identifier,
-      x0: t.clientX,
-      y0: t.clientY,
+      frameEl: frameEl || null,
+      doc: (e.target && e.target.ownerDocument) || null,
+      x0: cx,
+      y0: cy,
       x,
       y,
       sx: t.screenX,
@@ -10743,28 +10908,38 @@ class TouchBridge {
     this.fire(W, 'mousedown', tp, 1, tp.target);
   }
 
+  // 이 터치를 시작한 문서가 보낸 사건인가 (옵시디언 문서와 하우스 iframe 문서가 같은 손가락 번호를 쓸 수 있다)
+  mine(e) {
+    const tp = this.tp;
+    const d = e.target && e.target.ownerDocument;
+    return !(tp && tp.doc && d && d !== tp.doc);
+  }
+
   move(e) {
     const tp = this.tp;
-    if (!tp) return;
+    if (!tp || !this.mine(e)) return;
     const t = this.find(e.changedTouches, tp.id);
     if (!t) return;
     if (e.cancelable) e.preventDefault();
     e.stopPropagation();
     if (tp.long) return; // 메뉴가 떴다
-    if (!tp.moved && Math.hypot(t.clientX - tp.x0, t.clientY - tp.y0) < SLOP) return;
+    const off = this.offset(tp.frameEl);
+    const cx = t.clientX + off.left;
+    const cy = t.clientY + off.top;
+    if (!tp.moved && Math.hypot(cx - tp.x0, cy - tp.y0) < SLOP) return;
     const W = this.frameWin();
     if (!W) return this.reset();
     tp.moved = true;
     window.clearTimeout(tp.timer);
     const r = this.stage.rect();
-    Object.assign(tp, { x: t.clientX - r.left, y: t.clientY - r.top, sx: t.screenX, sy: t.screenY });
-    this.stage.mouse = { x: t.clientX, y: t.clientY };
+    Object.assign(tp, { x: cx - r.left, y: cy - r.top, sx: t.screenX, sy: t.screenY });
+    this.stage.mouse = { x: cx, y: cy };
     this.fire(W, 'mousemove', tp, 1, W.document);
   }
 
   end(e, cancelled) {
     const tp = this.tp;
-    if (!tp) return;
+    if (!tp || !this.mine(e)) return;
     const t = this.find(e.changedTouches, tp.id);
     if (!t) return;
     if (e.cancelable) e.preventDefault(); // 이 손가락이 만드는 click 이 아래 노트나 메뉴를 누르지 않게
@@ -10774,8 +10949,9 @@ class TouchBridge {
     const W = this.frameWin();
     if (!W) return;
     if (tp.moved) {
+      const off = this.offset(tp.frameEl);
       const r = this.stage.rect();
-      Object.assign(tp, { x: t.clientX - r.left, y: t.clientY - r.top, sx: t.screenX, sy: t.screenY });
+      Object.assign(tp, { x: t.clientX + off.left - r.left, y: t.clientY + off.top - r.top, sx: t.screenX, sy: t.screenY });
     }
     // 길게 눌러 메뉴를 띄웠으면 놓을 때 쓰다듬기가 되지 않게 오른쪽 버튼으로 뗀다 (pet.js 는 왼쪽 버튼 mouseup 만 쓰다듬는다)
     this.fire(W, 'mouseup', tp, 0, W.document, tp.long ? 2 : 0);
@@ -10809,7 +10985,7 @@ class TouchBridge {
     }
   }
 
-  // 무대를 닫을 때: 누르고 있던 것을 놓고 타이머를 치운다
+  // 무대를 닫을 때 · '꼬인 것 풀기' 명령: 누르고 있던 것을 놓고 타이머를 치운다
   reset() {
     if (this.tp) {
       window.clearTimeout(this.tp.timer);
@@ -21899,6 +22075,9 @@ __defs["kit/i18n"] = function (module, exports, require) {
       'obs.penTypingDesc': "손글씨 · 그림 플러그인의 그림판 위에서 펜으로 획을 그으면 고양이가 타이핑하는 모션을 한다. 글자 수나 경험치에는 영향이 없다.",
       'obs.penStop': "펜을 뗀 뒤 타이핑을 멈추기까지 (초)",
       'obs.penStopDesc': "펜을 떼고 이 시간이 지나면 고양이가 타이핑을 멈춘다. 키보드 타이핑은 20초로 그대로다.",
+      'obs.cmd.fixStuck': "꼬인 것 풀기 (메뉴·카드 닫기, 고양이 바닥으로)",
+      'obs.fixStuckDone': "열린 메뉴와 카드를 닫고 고양이를 바닥으로 내렸어요.",
+      'obs.cmd.layoutDebug': "고양이 레이아웃 진단 보기",
       'obs.wipNotice': "이 플러그인은 태블릿에서 쓰려고 만들고 있는 비공식 버전이라 아직 불안정할 수 있어요.",
       'obs.petOffTitle': '고양이가 화면에서 쉬는 중이에요',
       'obs.petOffDesc': '다시 켜면 작업 영역 바닥에서 같이 써요.',
@@ -22074,6 +22253,9 @@ __defs["kit/i18n"] = function (module, exports, require) {
       'obs.penTypingDesc': "When you draw strokes with a stylus on a drawing canvas (handwriting and drawing plugins), the cat does its typing animation. It does not change word counts or XP.",
       'obs.penStop': "Stop typing after the pen is lifted (seconds)",
       'obs.penStopDesc': "The cat stops typing this long after you lift the stylus. Keyboard typing keeps its 20 seconds.",
+      'obs.cmd.fixStuck': "Unstick the cat (close menus and cards, put cats on the floor)",
+      'obs.fixStuckDone': "Closed open menus and cards and put the cat back on the floor.",
+      'obs.cmd.layoutDebug': "Show cat layout diagnostics",
       'obs.wipNotice': "This is an unofficial version I am developing for my own tablet. It is a work in progress and may be unreliable.",
       'obs.petOffTitle': 'Your cat is resting off screen',
       'obs.petOffDesc': 'Turn it back on to write together at the bottom of the workspace.',
@@ -22253,6 +22435,9 @@ __defs["kit/i18n"] = function (module, exports, require) {
       'obs.penTypingDesc': "在手写或绘图插件的画布上用手写笔画出笔画时，猫咪会做打字动作。不影响字数或经验值。",
       'obs.penStop': "抬笔后停止打字的时间（秒）",
       'obs.penStopDesc': "抬起手写笔这么久之后猫咪停止打字。键盘输入仍为 20 秒。",
+      'obs.cmd.fixStuck': "解除卡住状态（关闭菜单和卡片，猫咪回到地面）",
+      'obs.fixStuckDone': "已关闭打开的菜单和卡片，并让猫咪回到地面。",
+      'obs.cmd.layoutDebug': "显示猫咪布局诊断",
       'obs.wipNotice': "这是我为自己的平板开发的非官方版本，仍在开发中，可能不稳定。",
       'obs.petOffTitle': '你的猫咪正在屏幕外休息',
       'obs.petOffDesc': '重新打开，就能在工作区底部一起写作。',
@@ -22427,6 +22612,9 @@ __defs["kit/i18n"] = function (module, exports, require) {
       'obs.penTypingDesc': "Когда ты ведёшь стилусом по холсту (плагины рукописного ввода и рисования), котик печатает. На счёт слов и опыт это не влияет.",
       'obs.penStop': "Остановка печати после подъёма стилуса (сек.)",
       'obs.penStopDesc': "Котик перестаёт печатать через столько секунд после того, как ты поднял стилус. Для клавиатуры по-прежнему 20 секунд.",
+      'obs.cmd.fixStuck': "Развязать котика (закрыть меню и карточки, поставить на пол)",
+      'obs.fixStuckDone': "Открытые меню и карточки закрыты, котик снова на полу.",
+      'obs.cmd.layoutDebug': "Показать диагностику расположения котика",
       'obs.wipNotice': "Это неофициальная версия, которую я делаю для своего планшета. Она в разработке и может работать нестабильно.",
       'obs.petOffTitle': 'Котик отдыхает за пределами экрана',
       'obs.petOffDesc': 'Включи его снова, чтобы писать вместе внизу рабочего пространства.',
@@ -24120,6 +24308,7 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
   const I = typeof module === 'object' && module.exports && module.exports.UI ? module.exports : root.I18N;
   if (!I) return;
   I.NEWS = [
+    { v: '2.11.5', rows: [['fix2115', 'paw', null]] },
     { v: '2.11.4', rows: [['penstop2114', 'sparkle', null]] },
     { v: '2.11.3', rows: [['pen2113', 'sparkle', null]] },
     { v: '2.11.2', rows: [['touch2112', 'paw', null]] },
@@ -24165,6 +24354,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'wn.pen2113.d': "손글씨 플러그인 같은 그림판에서 펜으로 쓰는 동안 고양이도 타이핑하고, 졸지 않아요. 설정에서 끌 수 있어요",
       'wn.penstop2114.t': "펜을 떼면 더 빨리 멈춰요",
       'wn.penstop2114.d': "손글씨를 멈추면 5초 뒤 고양이도 타이핑을 멈춰요. 설정에서 2~20초로 바꿀 수 있어요",
+      'wn.fix2115.t': "하우스가 열려 있어도 고양이를 만질 수 있어요",
+      'wn.fix2115.d': "하우스 탭 위에서도 고양이가 터치에 반응해요. 꼬였을 땐 명령에서 \"꼬인 것 풀기\"를 쓰세요",
       'wn.floor2111.t': "바닥 위치",
       'wn.floor2111.d': "고양이가 서 있을 바닥을 위쪽 창 아래로 옮길 수 있어요. 키보드가 올라와도 제자리에 있어요",
       'wn.lp210.t': 'LP 테이블',
@@ -24199,6 +24390,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'wn.pen2113.d': "While you write on a drawing canvas, like a handwriting plugin, the cat types too and does not doze off. You can turn it off in settings",
       'wn.penstop2114.t': "Stops sooner when you lift the pen",
       'wn.penstop2114.d': "The cat stops typing 5 seconds after you stop handwriting. Change it from 2 to 20 seconds in settings",
+      'wn.fix2115.t': "Cats respond with the house open",
+      'wn.fix2115.d': "The cats now react to touch over an open house tab. If something gets stuck, run \"Unstick the cat\" from the command palette",
       'wn.floor2111.t': "Floor position",
       'wn.floor2111.d': "Move the cat’s floor to the bottom of the top pane. It stays put when the keyboard opens",
       'wn.lp210.t': 'LP Table',
@@ -24233,6 +24426,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'wn.pen2113.d': "在手写类插件的画布上书写时，猫咪也会一起打字，不会打瞌睡。可以在设置中关闭",
       'wn.penstop2114.t': "抬笔后更快停下",
       'wn.penstop2114.d': "停止手写 5 秒后猫咪也会停止打字。可以在设置里改成 2 到 20 秒",
+      'wn.fix2115.t': "打开小屋时也能触摸猫咪",
+      'wn.fix2115.d': "打开小屋标签页时，猫咪也能响应触摸。如果卡住了，请在命令面板运行“解除卡住状态”",
       'wn.floor2111.t': "地板位置",
       'wn.floor2111.d': "可以把猫咪的地板移到上方窗格的底部。键盘弹出时它也不会移动",
       'wn.lp210.t': 'LP 唱片台',
@@ -24267,6 +24462,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'wn.pen2113.d': "Пока ты пишешь на холсте, например в плагине рукописного ввода, котик тоже печатает и не засыпает. Можно выключить в настройках",
       'wn.penstop2114.t': "Останавливается быстрее после подъёма стилуса",
       'wn.penstop2114.d': "Через 5 секунд после того, как ты перестал писать от руки, котик перестаёт печатать. В настройках можно выбрать от 2 до 20 секунд",
+      'wn.fix2115.t': "Котики реагируют, даже когда домик открыт",
+      'wn.fix2115.d': "Теперь котики откликаются на касания поверх открытой вкладки домика. Если что-то застряло, запусти «Развязать котика» из палитры команд",
       'wn.floor2111.t': "Положение пола",
       'wn.floor2111.d': "Пол котика можно перенести вниз верхней панели. Когда открывается клавиатура, он остаётся на месте",
       'wn.lp210.t': 'Стол с пластинками',
@@ -38853,6 +39050,9 @@ module.exports.run = function run(window, document, pet, kind) {
       'obs.penTypingDesc': "손글씨 · 그림 플러그인의 그림판 위에서 펜으로 획을 그으면 고양이가 타이핑하는 모션을 한다. 글자 수나 경험치에는 영향이 없다.",
       'obs.penStop': "펜을 뗀 뒤 타이핑을 멈추기까지 (초)",
       'obs.penStopDesc': "펜을 떼고 이 시간이 지나면 고양이가 타이핑을 멈춘다. 키보드 타이핑은 20초로 그대로다.",
+      'obs.cmd.fixStuck': "꼬인 것 풀기 (메뉴·카드 닫기, 고양이 바닥으로)",
+      'obs.fixStuckDone': "열린 메뉴와 카드를 닫고 고양이를 바닥으로 내렸어요.",
+      'obs.cmd.layoutDebug': "고양이 레이아웃 진단 보기",
       'obs.wipNotice': "이 플러그인은 태블릿에서 쓰려고 만들고 있는 비공식 버전이라 아직 불안정할 수 있어요.",
       'obs.petOffTitle': '고양이가 화면에서 쉬는 중이에요',
       'obs.petOffDesc': '다시 켜면 작업 영역 바닥에서 같이 써요.',
@@ -39028,6 +39228,9 @@ module.exports.run = function run(window, document, pet, kind) {
       'obs.penTypingDesc': "When you draw strokes with a stylus on a drawing canvas (handwriting and drawing plugins), the cat does its typing animation. It does not change word counts or XP.",
       'obs.penStop': "Stop typing after the pen is lifted (seconds)",
       'obs.penStopDesc': "The cat stops typing this long after you lift the stylus. Keyboard typing keeps its 20 seconds.",
+      'obs.cmd.fixStuck': "Unstick the cat (close menus and cards, put cats on the floor)",
+      'obs.fixStuckDone': "Closed open menus and cards and put the cat back on the floor.",
+      'obs.cmd.layoutDebug': "Show cat layout diagnostics",
       'obs.wipNotice': "This is an unofficial version I am developing for my own tablet. It is a work in progress and may be unreliable.",
       'obs.petOffTitle': 'Your cat is resting off screen',
       'obs.petOffDesc': 'Turn it back on to write together at the bottom of the workspace.',
@@ -39207,6 +39410,9 @@ module.exports.run = function run(window, document, pet, kind) {
       'obs.penTypingDesc': "在手写或绘图插件的画布上用手写笔画出笔画时，猫咪会做打字动作。不影响字数或经验值。",
       'obs.penStop': "抬笔后停止打字的时间（秒）",
       'obs.penStopDesc': "抬起手写笔这么久之后猫咪停止打字。键盘输入仍为 20 秒。",
+      'obs.cmd.fixStuck': "解除卡住状态（关闭菜单和卡片，猫咪回到地面）",
+      'obs.fixStuckDone': "已关闭打开的菜单和卡片，并让猫咪回到地面。",
+      'obs.cmd.layoutDebug': "显示猫咪布局诊断",
       'obs.wipNotice': "这是我为自己的平板开发的非官方版本，仍在开发中，可能不稳定。",
       'obs.petOffTitle': '你的猫咪正在屏幕外休息',
       'obs.petOffDesc': '重新打开，就能在工作区底部一起写作。',
@@ -39381,6 +39587,9 @@ module.exports.run = function run(window, document, pet, kind) {
       'obs.penTypingDesc': "Когда ты ведёшь стилусом по холсту (плагины рукописного ввода и рисования), котик печатает. На счёт слов и опыт это не влияет.",
       'obs.penStop': "Остановка печати после подъёма стилуса (сек.)",
       'obs.penStopDesc': "Котик перестаёт печатать через столько секунд после того, как ты поднял стилус. Для клавиатуры по-прежнему 20 секунд.",
+      'obs.cmd.fixStuck': "Развязать котика (закрыть меню и карточки, поставить на пол)",
+      'obs.fixStuckDone': "Открытые меню и карточки закрыты, котик снова на полу.",
+      'obs.cmd.layoutDebug': "Показать диагностику расположения котика",
       'obs.wipNotice': "Это неофициальная версия, которую я делаю для своего планшета. Она в разработке и может работать нестабильно.",
       'obs.petOffTitle': 'Котик отдыхает за пределами экрана',
       'obs.petOffDesc': 'Включи его снова, чтобы писать вместе внизу рабочего пространства.',
@@ -41078,6 +41287,7 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
   const I = typeof module === 'object' && module.exports && module.exports.UI ? module.exports : root.I18N;
   if (!I) return;
   I.NEWS = [
+    { v: '2.11.5', rows: [['fix2115', 'paw', null]] },
     { v: '2.11.4', rows: [['penstop2114', 'sparkle', null]] },
     { v: '2.11.3', rows: [['pen2113', 'sparkle', null]] },
     { v: '2.11.2', rows: [['touch2112', 'paw', null]] },
@@ -41123,6 +41333,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'wn.pen2113.d': "손글씨 플러그인 같은 그림판에서 펜으로 쓰는 동안 고양이도 타이핑하고, 졸지 않아요. 설정에서 끌 수 있어요",
       'wn.penstop2114.t': "펜을 떼면 더 빨리 멈춰요",
       'wn.penstop2114.d': "손글씨를 멈추면 5초 뒤 고양이도 타이핑을 멈춰요. 설정에서 2~20초로 바꿀 수 있어요",
+      'wn.fix2115.t': "하우스가 열려 있어도 고양이를 만질 수 있어요",
+      'wn.fix2115.d': "하우스 탭 위에서도 고양이가 터치에 반응해요. 꼬였을 땐 명령에서 \"꼬인 것 풀기\"를 쓰세요",
       'wn.floor2111.t': "바닥 위치",
       'wn.floor2111.d': "고양이가 서 있을 바닥을 위쪽 창 아래로 옮길 수 있어요. 키보드가 올라와도 제자리에 있어요",
       'wn.lp210.t': 'LP 테이블',
@@ -41157,6 +41369,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'wn.pen2113.d': "While you write on a drawing canvas, like a handwriting plugin, the cat types too and does not doze off. You can turn it off in settings",
       'wn.penstop2114.t': "Stops sooner when you lift the pen",
       'wn.penstop2114.d': "The cat stops typing 5 seconds after you stop handwriting. Change it from 2 to 20 seconds in settings",
+      'wn.fix2115.t': "Cats respond with the house open",
+      'wn.fix2115.d': "The cats now react to touch over an open house tab. If something gets stuck, run \"Unstick the cat\" from the command palette",
       'wn.floor2111.t': "Floor position",
       'wn.floor2111.d': "Move the cat’s floor to the bottom of the top pane. It stays put when the keyboard opens",
       'wn.lp210.t': 'LP Table',
@@ -41191,6 +41405,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'wn.pen2113.d': "在手写类插件的画布上书写时，猫咪也会一起打字，不会打瞌睡。可以在设置中关闭",
       'wn.penstop2114.t': "抬笔后更快停下",
       'wn.penstop2114.d': "停止手写 5 秒后猫咪也会停止打字。可以在设置里改成 2 到 20 秒",
+      'wn.fix2115.t': "打开小屋时也能触摸猫咪",
+      'wn.fix2115.d': "打开小屋标签页时，猫咪也能响应触摸。如果卡住了，请在命令面板运行“解除卡住状态”",
       'wn.floor2111.t': "地板位置",
       'wn.floor2111.d': "可以把猫咪的地板移到上方窗格的底部。键盘弹出时它也不会移动",
       'wn.lp210.t': 'LP 唱片台',
@@ -41225,6 +41441,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'wn.pen2113.d': "Пока ты пишешь на холсте, например в плагине рукописного ввода, котик тоже печатает и не засыпает. Можно выключить в настройках",
       'wn.penstop2114.t': "Останавливается быстрее после подъёма стилуса",
       'wn.penstop2114.d': "Через 5 секунд после того, как ты перестал писать от руки, котик перестаёт печатать. В настройках можно выбрать от 2 до 20 секунд",
+      'wn.fix2115.t': "Котики реагируют, даже когда домик открыт",
+      'wn.fix2115.d': "Теперь котики откликаются на касания поверх открытой вкладки домика. Если что-то застряло, запусти «Развязать котика» из палитры команд",
       'wn.floor2111.t': "Положение пола",
       'wn.floor2111.d': "Пол котика можно перенести вниз верхней панели. Когда открывается клавиатура, он остаётся на месте",
       'wn.lp210.t': 'Стол с пластинками',
@@ -65163,6 +65381,18 @@ pet.onConfig((c) => {
 
 // 트레이의 '자리 초기화'
 pet.onReset(() => {
+  // vault-pet-mobile: 꼬인 상호작용도 푼다 (끌던 것 · 쥔 물건 · 열려 있는 친구 카드). 터치에서 놓는 사건을 놓쳐 끌기가 남는 일이 있었다
+  dragging = false;
+  lifted = false;
+  press = null;
+  cursorDown = null;
+  if (held) {
+    if (held.o && held.o.el) held.o.el.classList.remove('held');
+    held = null;
+  }
+  document.body.classList.remove('dragging');
+  sprite.setHeld(null);
+  closeFriendCard(true);
   catX = homeX();
   catLift = 0;
   catVy = 0;
@@ -65395,6 +65625,7 @@ bubbleEl.addEventListener('click', () => {
 
 let catX = null; // 고양이 한가운데의 가로 자리(창 안 좌표). 첫 설정을 받으면 정한다
 let catLift = 0; // 바닥에서 떠 있는 높이(px). 들어 올렸거나 뛰어올랐을 때
+let airSince = 0; // vault-pet-mobile: 바닥에서 뜬 채로 있기 시작한 때 (performance.now). 오래 떠 있으면 다시 잡아 끌 수 있게 한다
 let catVy = 0;
 let lifted = false; // 사람이 들어 올린 뒤 바닥에 닿을 때까지 (장난감을 향해 뛴 건 아니다)
 let strollTo = null;
@@ -67741,6 +67972,7 @@ function loop() {
   stepFriend(dt, now);
   stepField(dt, now);
   stepFall(dt);
+  airSince = catLift > 0 ? airSince || performance.now() : 0;
   stepSwing(dt);
   // 끌려가는 중이거나 들렸다 떨어지는 중이면 걷지 않는다
   // 깜짝 이벤트(물어 오기)나 커서 사냥이 고양이를 쥐고 있으면 걷기·주우러 가기는 쉰다
@@ -67985,7 +68217,7 @@ canvas.addEventListener('mousedown', (e) => {
   if (held || e.button !== 0 || !isOverPet(e)) return;
   if (toy && toy.C && toy.C.overCat) return;
   // dx·dy: 고양이 한가운데·발밑에서 잡은 곳까지의 거리. 놀이 중에는 쓰다듬기만 되고 들어 올리지는 못한다
-  press = { x: e.screenX, y: e.screenY, dx: e.clientX - catX, dy: window.innerHeight - e.clientY - catLift, noDrag: !!toy || catLift > 0 };
+  press = { x: e.screenX, y: e.screenY, dx: e.clientX - catX, dy: window.innerHeight - e.clientY - catLift, noDrag: !!toy || (catLift > 0 && !(airSince && performance.now() - airSince > 1200)) };
 });
 
 window.addEventListener('mouseup', (e) => onMouseUp(e));
@@ -68072,6 +68304,8 @@ window.addEventListener('contextmenu', (e) => {
 
 // vault-pet-mobile: 옵시디언 쪽 터치 다리(plugin/touch.js)가 '이 자리가 고양이 · 말풍선 · 물건인가' 를 묻는 데 쓴다
 window.__kcHit = (x, y) => hoverTest({ clientX: x, clientY: y });
+// '레이아웃 진단' 명령이 보여 주는 고양이 쪽 값
+window.__kcState = () => ({ catX: Math.round(catX), catLift: Math.round(catLift), airMs: airSince ? Math.round(performance.now() - airSince) : 0, dragging, lifted, held: !!held, press: !!press, friendCard: !!fcard, frame: [window.innerWidth, window.innerHeight] });
 
 applyScale();
 resizeField();

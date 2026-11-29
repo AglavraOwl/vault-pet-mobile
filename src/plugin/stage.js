@@ -10,6 +10,9 @@ const { TouchBridge } = require('./touch');
 // 고양이가 걸을 가로 폭이 이보다 좁아지면 (사이드바를 아주 넓힌 때) 예전처럼 작업 영역 전체를 쓴다
 const MIN_LANE = 240;
 
+// 글자 칸에 포커스가 있을 때 보이는 아래쪽이 기준보다 이만큼 넘게 올라가면 소프트 키보드로 본다. 포커스가 있을 때만 보므로 작아도 안전하다 (한 걸음씩 올라오는 키보드의 첫 걸음도 잡는다)
+const KBD_MIN_PX = 48;
+
 class PetStage {
   constructor(plugin, host) {
     this.plugin = plugin;
@@ -23,6 +26,7 @@ class PetStage {
     this.lastRect = null; // vault-pet-mobile: 마지막으로 적용한 무대 자리 (키보드가 올라와 있는 동안 이 자리를 지킨다)
     this.stable = null; // 키보드가 없을 때의 화면 크기 { w, h }
     this.kbd = false; // 소프트 키보드가 올라와 있다
+    this.timers = new Set(); // later() 가 건 타이머 (무대를 닫을 때 치운다)
     this.dragInset = 0; // 무대 윗변을 내릴 만큼 (맨 위 탭 바 높이, measureDragInset)
     this.cleanup = [];
   }
@@ -87,18 +91,30 @@ class PetStage {
       if (sb) ro.observe(sb);
       this.cleanup.push(() => ro.disconnect());
     }
-    on(window, 'resize', () => this.fit());
-    if (window.visualViewport) on(window.visualViewport, 'resize', () => this.fit());
+    on(window, 'resize', () => this.fitSoon());
+    if (window.visualViewport) on(window.visualViewport, 'resize', () => this.fitSoon());
+    // 소프트 키보드는 글자 칸에 포커스가 가고 빠질 때 올라오고 내려온다. 그 뒤 레이아웃이 자리 잡을 때까지 몇 번 다시 맞춘다
+    on(doc, 'focusin', () => this.fitSoon());
+    on(doc, 'focusout', () => this.fitSoon());
+    // 사건을 놓쳐도 1초 안에는 제자리를 찾는다 (모바일만). 작업 영역은 그대로인데 창들의 높이만 바뀐 경우처럼 관찰자가 못 보는 변화가 있다
+    if (doc.body.classList.contains('is-mobile')) {
+      const wd = window.setInterval(() => {
+        if (!this.hidden) this.fit();
+      }, 1000);
+      this.cleanup.push(() => window.clearInterval(wd));
+    }
     // 탭 바가 생기거나 사라지면 무대 윗변도 다시 잡는다 (작업 영역 크기는 그대로라 위 관찰자로는 모른다)
     const wsp = this.plugin.app && this.plugin.app.workspace;
     if (wsp && wsp.on) {
-      const ref = wsp.on('layout-change', () => this.fit());
+      const ref = wsp.on('layout-change', () => this.fitSoon());
       this.cleanup.push(() => wsp.offref(ref));
     }
   }
 
   unmount() {
     this.touch.reset();
+    for (const id of this.timers) window.clearTimeout(id);
+    this.timers.clear();
     for (const f of this.cleanup) f();
     this.cleanup = [];
     this.host.detachPet();
@@ -112,7 +128,7 @@ class PetStage {
   // 윗변은 맨 위 탭 바 아래. 제목 표시줄을 숨긴 창에서는 탭 바 빈 곳이 창을 끄는 자리(app-region: drag)인데,
   // 무대가 그 위를 덮으면 pointer-events: none 이어도 창 옮기기·더블클릭 최대화가 막힌다 (이슈 #2)
   rect() {
-    return this.kbd && this.lastRect ? this.lastRect : this.computeRect();
+    return this.lastRect || this.computeRect();
   }
 
   // vault-pet-mobile: 바닥(무대 아랫변)을 설정(floorMode)에 따라 옮긴다.
@@ -148,7 +164,15 @@ class PetStage {
     return Math.min(...rects.filter((r) => r.top <= top + 4).map((r) => r.bottom));
   }
 
-  // 소프트 키보드가 올라와 화면이 줄었나 (모바일 옵시디언만). 올라와 있으면 무대 크기를 건드리지 않는다
+  // 글자 칸(편집기 · 입력 칸)에 포커스가 있나. 소프트 키보드는 그럴 때만 올라온다
+  editableFocused() {
+    const a = document.activeElement;
+    return !!(a && (['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName) || a.isContentEditable));
+  }
+
+  // 소프트 키보드가 올라와 화면이 줄었나 (모바일 옵시디언만). 올라와 있으면 무대 크기를 건드리지 않는다.
+  //  - 글자 칸에 포커스가 있고, 보이는 아래쪽(창 · visualViewport · 작업 영역 아랫변 중 가장 위)이 기준보다 KBD_MIN_PX(48px) 넘게 올라갔을 때만
+  //  - 글자 칸에 포커스가 있는 동안은 기준이 내려가지 않는다. 키보드가 한 걸음씩(사건마다 조금씩) 올라오면 기준이 따라 내려가서 못 알아채던 것을 막는다
   keyboardHold() {
     this.kbd = false;
     const on = this.plugin.settings && this.plugin.settings.get('floorKeyboard');
@@ -157,14 +181,17 @@ class PetStage {
       return false;
     }
     const vv = window.visualViewport;
+    const wsEl = document.querySelector('.workspace');
+    const wsBottom = wsEl && wsEl.getBoundingClientRect ? wsEl.getBoundingClientRect().bottom : Infinity;
     const w = window.innerWidth;
-    const h = Math.round(vv ? Math.min(window.innerHeight, vv.height) : window.innerHeight);
+    const h = Math.round(Math.min(window.innerHeight, vv ? vv.height : Infinity, wsBottom));
     const st = this.stable;
-    if (st && st.w === w && h < st.h - 120 && this.lastRect) {
+    const typing = this.editableFocused();
+    if (st && st.w === w && typing && h < st.h - KBD_MIN_PX && this.lastRect) {
       this.kbd = true;
       return true;
     }
-    this.stable = { w, h };
+    this.stable = typing && st && st.w === w ? { w, h: Math.max(st.h, h) } : { w, h };
     return false;
   }
 
@@ -199,16 +226,24 @@ class PetStage {
     return { left: 0, top: 0, width: window.innerWidth, height: h, right: window.innerWidth, bottom: h };
   }
 
-  // 작업 영역 윗변에 붙은 창 끄는 자리(탭 바)의 높이. 스타일을 읽어야 해서 마우스가 움직일 때마다가 아니라 fit() 때만 잰다
+  // 작업 영역 윗변에 붙은 창 끄는 자리(탭 바)의 높이. 스타일을 읽어야 해서 마우스가 움직일 때마다가 아니라 fit() 때만 잰다.
+  // vault-pet-mobile: 터치 기기에서는 맨 위 탭 바와 노트 머리줄(뒤로 · 앞으로 · 제목 · ⋮)을 덮지 않는다. 친구 카드 · 말풍선이 그 위를 덮으면
+  // 탭 닫기 · 메뉴 버튼이 막혀 버린다. 데스크톱은 예전처럼 창 끄는 자리(app-region: drag)만 비킨다
   measureDragInset() {
     const ws = document.querySelector('.workspace');
     if (!ws) return 0;
     const top = ws.getBoundingClientRect().top;
+    const touch = this.touchOnly();
     let inset = 0;
-    for (const el of ws.querySelectorAll('.workspace-tab-header-container')) {
+    for (const el of ws.querySelectorAll(touch ? '.workspace-tab-header-container, .view-header' : '.workspace-tab-header-container')) {
       const r = el.getBoundingClientRect();
-      if (!r.width || !r.height || r.top > top + 4) continue;
-      if (getComputedStyle(el).webkitAppRegion !== 'drag') continue;
+      if (!r.width || !r.height) continue;
+      if (touch) {
+        if (r.top > top + 120) continue; // 위쪽 줄의 머리줄만 (아래 창의 머리줄은 아니다)
+      } else {
+        if (r.top > top + 4) continue;
+        if (getComputedStyle(el).webkitAppRegion !== 'drag') continue;
+      }
       inset = Math.max(inset, r.bottom - top);
     }
     return inset;
@@ -216,12 +251,57 @@ class PetStage {
 
   fit(force = false) {
     if (!this.el) return;
-    if (force) this.kbd = false;
-    else if (this.keyboardHold()) return;
+    if (force) {
+      this.kbd = false;
+      this.stable = null;
+    } else if (this.keyboardHold()) return;
     this.dragInset = this.measureDragInset();
     const r = this.computeRect();
     this.lastRect = r;
-    Object.assign(this.el.style, { left: `${Math.round(r.left)}px`, top: `${Math.round(r.top)}px`, width: `${Math.round(r.width)}px`, height: `${Math.round(r.height)}px` });
+    const next = { left: `${Math.round(r.left)}px`, top: `${Math.round(r.top)}px`, width: `${Math.round(r.width)}px`, height: `${Math.round(r.height)}px` };
+    const st = this.el.style;
+    if (st.left !== next.left || st.top !== next.top || st.width !== next.width || st.height !== next.height) Object.assign(st, next);
+  }
+
+  later(fn, ms) {
+    const id = window.setTimeout(() => {
+      this.timers.delete(id);
+      fn();
+    }, ms);
+    this.timers.add(id);
+  }
+
+  // 크기가 바뀌는 사건 직후에 바로 맞추고, 레이아웃이 자리 잡은 뒤에 두 번 더 맞춘다 (키보드가 내려갈 때 창들이 제 크기를 늦게 찾는다)
+  fitSoon() {
+    this.fit();
+    this.later(() => this.fit(), 150);
+    this.later(() => this.fit(), 500);
+  }
+
+  // '레이아웃 진단' 명령이 보여 주는 값. 키보드 · 바닥이 이상할 때 이 숫자를 알려 주면 원인을 찾을 수 있다
+  debugInfo() {
+    const rr = (r) => (r ? [Math.round(r.left), Math.round(r.top), Math.round(r.width), Math.round(r.height)] : null);
+    const box = (el) => (el && el.getBoundingClientRect ? rr(el.getBoundingClientRect()) : null);
+    const vv = window.visualViewport;
+    const cl = document.body.classList;
+    const pet = this.frame && this.frame.win && typeof this.frame.win.__kcState === 'function' ? this.frame.win.__kcState() : null;
+    return {
+      device: ['is-mobile', 'is-tablet', 'is-phone'].filter((c) => cl.contains(c)).join(' ') || 'desktop',
+      window: [window.innerWidth, window.innerHeight],
+      visualViewport: vv ? [Math.round(vv.width), Math.round(vv.height)] : null,
+      workspace: box(document.querySelector('.workspace')),
+      overlayApplied: rr(this.lastRect),
+      overlayElement: box(this.el),
+      overlayIfRefit: rr(this.computeRect()),
+      floorMode: this.plugin.settings ? this.plugin.settings.get('floorMode') : null,
+      topPaneBottom: this.topPaneBottom(),
+      dragInset: this.dragInset,
+      keyboardHold: this.kbd,
+      keyboardBaseline: this.stable,
+      editableFocused: this.editableFocused(),
+      touchActive: !!(this.touch && this.touch.tp),
+      cat: pet,
+    };
   }
 
   forward(e) {

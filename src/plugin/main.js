@@ -121,6 +121,19 @@ class HouseView extends ItemView {
     fw.addEventListener('mousedown', () => {
       if (ws.getActiveViewOfType(HouseView) !== this) ws.setActiveLeaf(this.leaf, { focus: false });
     }, { capture: true });
+    // vault-pet-mobile: 하우스가 탭으로 열려 있으면 그 iframe 이 터치를 먼저 받아서 옵시디언 문서의 터치 다리(stage.touch)가 못 본다.
+    // 그러면 고양이가 하우스 위에서 터치에 반응하지 않는다. 같은 다리를 하우스 창에도 달아서, 이 iframe 의 좌표를 옵시디언 화면 좌표로 옮겨 넘긴다.
+    // 또 하우스 안을 누르면 옵시디언 문서는 그걸 못 봐서 열려 있던 메뉴가 안 닫힌다. 여기서 닫아 준다
+    const bridge = { capture: true, passive: false };
+    fw.addEventListener('touchstart', (e) => {
+      this.plugin.host.closeMenu();
+      const st = this.plugin.stage;
+      if (st) st.touch.start(e, this.frame && this.frame.iframe);
+    }, bridge);
+    fw.addEventListener('touchmove', (e) => { const st = this.plugin.stage; if (st) st.touch.move(e); }, bridge);
+    fw.addEventListener('touchend', (e) => { const st = this.plugin.stage; if (st) st.touch.end(e, false); }, bridge);
+    fw.addEventListener('touchcancel', (e) => { const st = this.plugin.stage; if (st) st.touch.end(e, true); }, bridge);
+    fw.addEventListener('mousedown', () => this.plugin.host.closeMenu(), { capture: true });
     fw.addEventListener('keydown', (e) => {
       if (['Control', 'Meta', 'Alt', 'Shift'].includes(e.key)) return;
       if (!(e.ctrlKey || e.metaKey || e.altKey) && !/^F\d+$/.test(e.key)) return;
@@ -510,6 +523,11 @@ class KitCommitPlugin extends Plugin {
     cmd('toggle-pet', 'obs.cmd.toggle', () => (this.settings.get('showPet') ? this.host.turnOff() : this.host.showPet()));
     cmd('hide-hour', 'obs.cmd.hide', () => this.host.hideFor(60 * MIN));
     cmd('reset-position', 'obs.cmd.position', () => this.host.resetPosition());
+    cmd('fix-stuck', 'obs.cmd.fixStuck', () => {
+      this.host.resetUi();
+      new Notice(T().t('obs.fixStuckDone'));
+    });
+    cmd('layout-debug', 'obs.cmd.layoutDebug', () => this.showLayoutDebug());
     cmd('stop-play', 'obs.cmd.stopPlay', () => this.host.stopPlay());
     // 집중 시간 (1.5.0)
     cmd('focus-start', 'focus.cmdStart', () => this.host.focusStart(this.host.goals.focusLength()));
@@ -1161,6 +1179,23 @@ class KitCommitPlugin extends Plugin {
       new Notice(String(e && e.message ? e.message : e));
       return false;
     }
+  }
+
+  // vault-pet-mobile: 키보드 · 바닥 · 터치가 이상할 때 보내 줄 숫자. 알림으로 보여 주고 클립보드에도 넣는다
+  async showLayoutDebug() {
+    const info = this.stage ? this.stage.debugInfo() : { stage: 'not mounted' };
+    info.version = this.manifest.version;
+    info.settings = Object.fromEntries(['floorMode', 'floorPct', 'floorKeyboard', 'touchBridge', 'penTyping', 'penStopSec'].map((k) => [k, this.settings.get(k)]));
+    const text = JSON.stringify(info);
+    console.log('[Vault Pet Mobile] layout', info);
+    let copied = false;
+    try {
+      await navigator.clipboard.writeText(text);
+      copied = true;
+    } catch {
+      // 클립보드를 못 쓰는 환경
+    }
+    new Notice(`Vault Pet Mobile layout${copied ? ' (copied to clipboard)' : ''}:\n${text}`, 30000);
   }
 
   async copyImage(dataUrl) {
