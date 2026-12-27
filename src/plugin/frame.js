@@ -107,6 +107,7 @@ const API = [
   ['lpVolume', 'invoke', 'lp:volume'],
   ['lpStop', 'invoke', 'lp:stop'],
   ['lpRepeat', 'invoke', 'lp:repeat'],
+  ['lpShuffle', 'invoke', 'lp:shuffle'],
   ['lpReorderAlbums', 'invoke', 'lp:reorder-albums'],
   ['lpReorderTracks', 'invoke', 'lp:reorder-tracks'],
   ['lpStyle', 'invoke', 'lp:style'],

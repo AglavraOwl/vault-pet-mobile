@@ -61,6 +61,7 @@ const DEFAULT_SETTINGS = {
   lpPattern: 'lpp_plain',
   lpVolume: 0.7,
   lpFocusAuto: false,
+  lpShuffle: false,
   lpRepeat: 'off', // 반복: off | all(선반 전체) | one(한 곡)
   lpOrder: [], // 선반(LP) 순서 (앨범 폴더 이름 배열). 화면이 끌어서 바꾸면 lp:reorder-albums 가 쓴다
   lpTrackOrder: {}, // LP 안 곡 순서 { 앨범: [파일 이름…] } (lp:reorder-tracks)

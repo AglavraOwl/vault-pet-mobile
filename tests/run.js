@@ -2514,7 +2514,7 @@ test('lp: 파일 추가는 오디오만 앨범 폴더로 복사하고, 같은 �
   assert.ok(r2.payload.lp.albums.some((a) => a.name === '새 앨범'));
 });
 
-test('lp: 집중 시간과 같이 틀기는 켰을 때만, 직접 멈춘 음악은 이어 주지 않는다', async () => {
+test('lp: 집중 시간과 같이 틀기는 켰을 때만, 직접 멈춘 음악도 새 집중이 시작되면 잇는다', async () => {
   const { host, plugin, settings } = makeHost();
   plugin.app = { vault: lpFake(['LP/Jazz/a.mp3', 'LP/Jazz/b.mp3']).vault };
   globalThis.Audio = FakeAudio;
@@ -2535,7 +2535,60 @@ test('lp: 집중 시간과 같이 틀기는 켰을 때만, 직접 멈춘 음악�
     await host.onInvoke('lp:toggle', null); // 직접 멈춤
     host.focusStop(true);
     host.focusStart(25);
-    assert.strictEqual(host.lp.audio.paused, true, '직접 멈춘 음악은 이어 주지 않는다');
+    assert.strictEqual(host.lp.audio.paused, false, '직접 멈춘 음악도 새 집중에는 잇는다');
+    host.focusStop(true);
+    assert.strictEqual(host.lp.audio.paused, true, '집중이 이어 준 음악은 끝날 때 멈춘다');
+    host.lp.play('Jazz', 1); // 직접 튼 음악
+    host.focusStart(25);
+    host.focusStop(true);
+    assert.strictEqual(host.lp.audio.paused, false, '직접 틀어 둔 음악은 그대로 둔다');
+  } finally {
+    delete globalThis.Audio;
+  }
+});
+
+test('lp: 섞어 듣기는 한 바퀴에 모든 곡을 한 번씩, 앞 곡은 온 길로, 전체 반복이면 새 바퀴', async () => {
+  const { host, plugin, settings } = makeHost();
+  const names = ['01 A', '02 B', '03 C', '04 D', '05 E'];
+  plugin.app = { vault: lpFake(names.map((n) => `LP/Tabletop/${n}.mp3`)).vault };
+  globalThis.Audio = FakeAudio;
+  try {
+    host.shop.give({ coins: 20000 });
+    host.growth = { ...host.growth, level: 40 };
+    host.shop.buy('lpplayer');
+    let seed = 7;
+    host.lp.random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
+    const r = await host.onInvoke('lp:shuffle', null, true);
+    assert.strictEqual(r.payload.lp.shuffle, true);
+    assert.strictEqual(settings.get('lpShuffle'), true);
+    await host.onInvoke('lp:play', null, 'Tabletop', 2);
+    const heard = [host.lp.now.file];
+    for (let i = 1; i < names.length; i++) {
+      host.lp.payload();
+      host.lp.audio.fire('ended');
+      heard.push(host.lp.now.file);
+    }
+    assert.strictEqual(heard[0], '03 C.mp3', '고른 곡부터');
+    assert.strictEqual(new Set(heard).size, names.length, '한 바퀴에 한 번씩');
+    assert.notDeepStrictEqual(heard, names.map((n) => `${n}.mp3`));
+    host.lp.audio.currentTime = 0;
+    host.lp.prev();
+    assert.strictEqual(host.lp.now.file, heard[3], '앞 곡은 온 길로');
+    host.lp.next();
+    assert.strictEqual(host.lp.now.file, heard[4]);
+    host.lp.audio.fire('ended');
+    assert.strictEqual(host.lp.now, null, '반복이 꺼져 있으면 한 바퀴 뒤에 멈춘다');
+    host.lp.setRepeat('all');
+    await host.onInvoke('lp:play', null, 'Tabletop', 0);
+    for (let i = 1; i < names.length; i++) host.lp.audio.fire('ended');
+    const last = host.lp.now.file;
+    host.lp.audio.fire('ended');
+    assert.ok(host.lp.now && host.lp.now.file !== last, '새 바퀴는 방금 곡이 아닌 곡부터');
+    host.lp.stop();
+    host.lp.random = () => 0.99;
+    settings.set({ lpFocusAuto: true });
+    host.focusStart(25);
+    assert.strictEqual(host.lp.now.idx, 4, '집중 시작도 아무 곡부터');
   } finally {
     delete globalThis.Audio;
   }

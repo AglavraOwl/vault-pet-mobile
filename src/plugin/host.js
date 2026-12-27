@@ -1915,6 +1915,8 @@ class KitHost {
         return { ok: this.lp.stop(), payload: this.housePayload() };
       case 'lp:repeat':
         return { ok: this.lp.setRepeat(String(a[0])), payload: this.housePayload() };
+      case 'lp:shuffle':
+        return { ok: this.lp.setShuffle(a[0] === true), payload: this.housePayload() };
       case 'lp:reorder-albums':
         return { ok: this.lp.reorderAlbums(a[0]), payload: this.housePayload() };
       case 'lp:reorder-tracks':

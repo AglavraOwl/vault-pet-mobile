@@ -1,5 +1,5 @@
 /*
- * Vault Pet 2.11.5 — Obsidian plugin (built 2026-11-29)
+ * Vault Pet 2.11.6 — Obsidian plugin (built 2026-12-27)
  * 옵시디언에 글을 쓸수록 자라는 도트 고양이. 소스: src/ (node scripts/build.js 로 이 파일을 만든다)
  * 비공식 팬메이드. Anthropic 과 관련이 없습니다.
  */
@@ -5248,6 +5248,7 @@ const API = [
   ['lpVolume', 'invoke', 'lp:volume'],
   ['lpStop', 'invoke', 'lp:stop'],
   ['lpRepeat', 'invoke', 'lp:repeat'],
+  ['lpShuffle', 'invoke', 'lp:shuffle'],
   ['lpReorderAlbums', 'invoke', 'lp:reorder-albums'],
   ['lpReorderTracks', 'invoke', 'lp:reorder-tracks'],
   ['lpStyle', 'invoke', 'lp:style'],
@@ -7314,6 +7315,8 @@ class KitHost {
         return { ok: this.lp.stop(), payload: this.housePayload() };
       case 'lp:repeat':
         return { ok: this.lp.setRepeat(String(a[0])), payload: this.housePayload() };
+      case 'lp:shuffle':
+        return { ok: this.lp.setShuffle(a[0] === true), payload: this.housePayload() };
       case 'lp:reorder-albums':
         return { ok: this.lp.reorderAlbums(a[0]), payload: this.housePayload() };
       case 'lp:reorder-tracks':
@@ -7741,6 +7744,8 @@ class LpPlayer {
     this.cache = null; // { at, folder, base }
     this.focusStarted = false; // 집중 시작으로 튼 음악인가 (쉬거나 끝나면 같이 멈춘다)
     this.lastError = '';
+    this.bag = null; // 섞어 듣기의 순서 { album, files } (저장하지 않는다)
+    this.random = Math.random;
     this.durQueue = [];
     this.durPending = new Set();
     this.durBusy = false;
@@ -7767,6 +7772,60 @@ class LpPlayer {
   repeat() {
     const r = this.host.settings.get('lpRepeat');
     return LP.REPEATS.includes(r) ? r : 'off';
+  }
+
+  shuffle() {
+    return this.host.settings.get('lpShuffle') === true;
+  }
+
+  // ---------- 섞어 듣기: 선반은 그대로, LP 안의 곡만 섞는다. 한 바퀴 안에서는 같은 곡이 두 번 안 나온다 ----------
+
+  mix(list) {
+    const out = list.slice();
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(this.random() * (i + 1));
+      [out[i], out[j]] = [out[j], out[i]];
+    }
+    return out;
+  }
+
+  // 앨범 al 의 섞은 순서. 처음 만들 때는 틀고 있는 곡이 맨 앞. 그사이 없어진 곡은 빼고 새 곡은 뒤에 붙인다
+  bagFor(al) {
+    const names = al.tracks.map((t) => t.file);
+    if (!this.bag || this.bag.album !== al.key) {
+      const first = this.now && this.now.album === al.key ? this.now.file : null;
+      const rest = this.mix(names.filter((f) => f !== first));
+      this.bag = { album: al.key, files: first == null ? rest : [first, ...rest] };
+    }
+    const kept = this.bag.files.filter((f) => names.includes(f));
+    this.bag.files = kept.concat(this.mix(names.filter((f) => !kept.includes(f))));
+    return this.bag.files;
+  }
+
+  // 섞어 듣기로 LP 를 새로 시작할 때의 첫 곡 (방금 튼 곡은 피한다)
+  randomIdx(al) {
+    let idxs = al.tracks.map((t, i) => i);
+    if (this.now && this.now.album === al.key && idxs.length > 1) idxs = idxs.filter((i) => al.tracks[i].file !== this.now.file);
+    return idxs[Math.floor(this.random() * idxs.length)] || 0;
+  }
+
+  // 같은 LP 안에서 step(+1 · -1)만큼 떨어진 곡 번호. 없으면 -1
+  stepIn(al, step) {
+    if (!this.shuffle()) {
+      const i = this.now.idx + step;
+      return i >= 0 && i < al.tracks.length ? i : -1;
+    }
+    const files = this.bagFor(al);
+    const at = files.indexOf(this.now.file);
+    const file = at < 0 ? undefined : files[at + step];
+    return al.tracks.findIndex((t) => t.file === file);
+  }
+
+  setShuffle(on) {
+    this.host.settings.set({ lpShuffle: on === true });
+    this.bag = null;
+    this.changed();
+    return true;
   }
 
   // ---------- 폴더 → 앨범 (저장된 순서대로) ----------
@@ -7920,9 +7979,13 @@ class LpPlayer {
   }
 
   // 앨범 album 의 idx 번째 곡을 튼다. 되면 true
-  play(albumKey, idx = 0, byFocus = false) {
+  play(albumKey, idx = 0, byFocus = false, keepBag = false) {
     if (!this.owned()) return false;
     const al = this.findAlbum(albumKey);
+    if (idx === null) {
+      keepBag = false; // 새 바퀴
+      idx = al ? this.randomIdx(al) : 0;
+    }
     const tr = al && al.tracks[idx];
     if (!tr) return false;
     const file = this.app.vault.getAbstractFileByPath(tr.path);
@@ -7930,25 +7993,36 @@ class LpPlayer {
     const a = this.ensureAudio();
     this.lastError = '';
     this.now = { album: al.key, idx, file: tr.file };
+    if (!keepBag) this.bag = null;
     this.focusStarted = byFocus;
     a.loop = this.repeat() === 'one';
     a.src = this.app.vault.getResourcePath(file);
     a.volume = this.volume();
     this.host.state.set({ lpLast: al.key });
-    const p = a.play();
-    if (p && p.catch) p.catch(() => this.changed());
+    this.resume();
     this.changed();
     return true;
+  }
+
+  // 기기가 재생을 거절하면 홈에 알려 준다 (곡을 바꾸느라 끊긴 것은 실패가 아니다)
+  resume() {
+    this.lastError = '';
+    const p = this.audio.play();
+    if (p && p.catch) {
+      p.catch((e) => {
+        if (e && e.name === 'AbortError') return;
+        this.lastError = 'play';
+        this.changed();
+      });
+    }
   }
 
   toggle() {
     const a = this.audio;
     if (!a || !this.now) return false;
     this.focusStarted = false; // 직접 만졌으면 집중과 상관없이 둔다
-    if (a.paused) {
-      const p = a.play();
-      if (p && p.catch) p.catch(() => this.changed());
-    } else a.pause();
+    if (a.paused) this.resume();
+    else a.pause();
     return true;
   }
 
@@ -7958,12 +8032,13 @@ class LpPlayer {
     const albums = this.albums();
     const ai = albums.findIndex((a) => a.key === this.now.album);
     if (ai < 0) return null;
-    if (this.now.idx + 1 < albums[ai].tracks.length) return { album: albums[ai].key, idx: this.now.idx + 1 };
+    const i = this.stepIn(albums[ai], 1);
+    if (i >= 0) return { album: albums[ai].key, idx: i };
     for (let k = 1; k <= albums.length; k++) {
       const j = ai + k;
       if (j >= albums.length && this.repeat() !== 'all') return null;
       const al = albums[j % albums.length];
-      if (al.tracks.length) return { album: al.key, idx: 0 };
+      if (al.tracks.length) return { album: al.key, idx: this.shuffle() ? null : 0 };
     }
     return null;
   }
@@ -7974,10 +8049,11 @@ class LpPlayer {
     const albums = this.albums();
     const ai = albums.findIndex((a) => a.key === this.now.album);
     if (ai < 0) return this.stop();
-    if (this.now.idx + 1 < albums[ai].tracks.length) return this.play(albums[ai].key, this.now.idx + 1);
+    const i = this.stepIn(albums[ai], 1);
+    if (i >= 0) return this.play(albums[ai].key, i, false, true);
     for (let k = 1; k <= albums.length; k++) {
       const al = albums[(ai + k) % albums.length];
-      if (al.tracks.length) return this.play(al.key, 0);
+      if (al.tracks.length) return this.play(al.key, this.shuffle() ? null : 0);
     }
     return this.stop();
   }
@@ -7992,7 +8068,14 @@ class LpPlayer {
       this.changed();
       return true;
     }
-    if (this.now.idx > 0) return this.play(this.now.album, this.now.idx - 1);
+    const i = this.stepIn(albums[ai], -1);
+    if (i >= 0) return this.play(this.now.album, i, false, true);
+    // 섞어 듣기의 첫 곡이면 그 곡을 처음부터
+    if (this.shuffle()) {
+      this.audio.currentTime = 0;
+      this.changed();
+      return true;
+    }
     for (let k = 1; k <= albums.length; k++) {
       const al = albums[(ai - k + albums.length * 2) % albums.length];
       if (al.tracks.length) return this.play(al.key, al.tracks.length - 1);
@@ -8034,6 +8117,7 @@ class LpPlayer {
       this.audio.load();
     }
     this.now = null;
+    this.bag = null;
     this.focusStarted = false;
     this.changed();
     return true;
@@ -8042,7 +8126,7 @@ class LpPlayer {
   onEnded() {
     if (!this.now) return;
     const nx = this.trackAfter();
-    if (nx) this.play(nx.album, nx.idx, this.focusStarted);
+    if (nx) this.play(nx.album, nx.idx, this.focusStarted, true);
     else this.stop();
   }
 
@@ -8120,15 +8204,15 @@ class LpPlayer {
   }
 
   // ---------- 집중 시간과 같이 (설정 lpFocusAuto, 기본 꺼짐) ----------
-  // 집중이 켜지면 마지막 앨범(없으면 첫 앨범)을 틀거나 멈춘 곡을 잇고, 집중이 끝나거나 쉬는 시간이면 멈춘다. 직접 켠 음악은 건드리지 않는다
+  // 집중이 켜지면 마지막 앨범(없으면 첫 앨범)을 틀거나 멈춘 곡을 잇고(직접 멈춘 곡도), 집중이 끝나거나 쉬는 시간이면 멈춘다.
+  // 이미 직접 틀어 둔 음악은 건드리지 않는다. info.on 은 집중이 새로 시작될 때만 온다
   focusSync(info) {
     if (!this.owned() || this.host.settings.get('lpFocusAuto') !== true) return;
     if (info && info.on) {
       if (this.audio && this.now) {
-        if (this.audio.paused && !this.focusStarted) return; // 직접 멈춘 음악은 이어 주지 않는다
         if (this.audio.paused) {
-          const p = this.audio.play();
-          if (p && p.catch) p.catch(() => {});
+          this.focusStarted = true;
+          this.resume();
         }
         return;
       }
@@ -8136,7 +8220,7 @@ class LpPlayer {
       if (!albums.length) return;
       const last = this.host.state.get('lpLast');
       const al = albums.find((x) => x.key === last) || albums[0];
-      this.play(al.key, 0, true);
+      this.play(al.key, this.shuffle() ? null : 0, true);
     } else if (this.focusStarted && this.audio && !this.audio.paused) {
       this.audio.pause();
     }
@@ -8209,6 +8293,7 @@ class LpPlayer {
       folder: this.folder(),
       vol: this.volume(),
       repeat: this.repeat(),
+      shuffle: this.shuffle(),
       focusAuto: s.get('lpFocusAuto') === true,
       style: { color: def.color, hex: def.hex, pat: def.pat, pattern: def.pattern },
       albums: [],
@@ -10348,6 +10433,7 @@ const DEFAULT_SETTINGS = {
   lpPattern: 'lpp_plain',
   lpVolume: 0.7,
   lpFocusAuto: false,
+  lpShuffle: false,
   lpRepeat: 'off', // 반복: off | all(선반 전체) | one(한 곡)
   lpOrder: [], // 선반(LP) 순서 (앨범 폴더 이름 배열). 화면이 끌어서 바꾸면 lp:reorder-albums 가 쓴다
   lpTrackOrder: {}, // LP 안 곡 순서 { 앨범: [파일 이름…] } (lp:reorder-tracks)
@@ -23984,6 +24070,7 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'lp.rep.all': '전체 반복',
       'lp.rep.one': '한 곡 반복',
       'lp.repTip': '누르면 {next}',
+      'lp.shuffle': '섞어 듣기',
       'lp.nextLp': '다음 LP',
       'lp.dragHint': '판과 곡은 끌어서 순서를 바꿔요. 위에서 아래로, 왼쪽에서 오른쪽으로 이어 재생돼요.',
       'lp.handle': '끌어서 순서 바꾸기',
@@ -24084,6 +24171,7 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'lp.rep.all': 'Repeat all',
       'lp.rep.one': 'Repeat one',
       'lp.repTip': 'click for {next}',
+      'lp.shuffle': 'Shuffle',
       'lp.nextLp': 'Next LP',
       'lp.dragHint': 'Drag records and tracks to reorder them. Playback runs top to bottom, left to right.',
       'lp.handle': 'Drag to reorder',
@@ -24184,6 +24272,7 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'lp.rep.all': '全部循环',
       'lp.rep.one': '单曲循环',
       'lp.repTip': '点击切换为{next}',
+      'lp.shuffle': '随机播放',
       'lp.nextLp': '下一张',
       'lp.dragHint': '拖动唱片和曲目可调整顺序，播放按从上到下、从左到右进行。',
       'lp.handle': '拖动调整顺序',
@@ -24284,6 +24373,7 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'lp.rep.all': 'Повтор всех',
       'lp.rep.one': 'Повтор трека',
       'lp.repTip': 'нажми: {next}',
+      'lp.shuffle': 'Вперемешку',
       'lp.nextLp': 'Следующая',
       'lp.dragHint': 'Пластинки и треки можно перетаскивать, чтобы менять порядок. Играют сверху вниз и слева направо.',
       'lp.handle': 'Перетащить',
@@ -24308,6 +24398,7 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
   const I = typeof module === 'object' && module.exports && module.exports.UI ? module.exports : root.I18N;
   if (!I) return;
   I.NEWS = [
+    { v: '2.11.6', rows: [['shuffle2116', 'sparkle', null]] },
     { v: '2.11.5', rows: [['fix2115', 'paw', null]] },
     { v: '2.11.4', rows: [['penstop2114', 'sparkle', null]] },
     { v: '2.11.3', rows: [['pen2113', 'sparkle', null]] },
@@ -24356,6 +24447,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'wn.penstop2114.d': "손글씨를 멈추면 5초 뒤 고양이도 타이핑을 멈춰요. 설정에서 2~20초로 바꿀 수 있어요",
       'wn.fix2115.t': "하우스가 열려 있어도 고양이를 만질 수 있어요",
       'wn.fix2115.d': "하우스 탭 위에서도 고양이가 터치에 반응해요. 꼬였을 땐 명령에서 \"꼬인 것 풀기\"를 쓰세요",
+      'wn.shuffle2116.t': 'LP 섞어 듣기',
+      'wn.shuffle2116.d': '섞기 단추로 LP 안의 곡을 아무 순서로 들어요. 집중을 시작하면 멈춰 둔 음악도 이어 틀어요',
       'wn.floor2111.t': "바닥 위치",
       'wn.floor2111.d': "고양이가 서 있을 바닥을 위쪽 창 아래로 옮길 수 있어요. 키보드가 올라와도 제자리에 있어요",
       'wn.lp210.t': 'LP 테이블',
@@ -24392,6 +24485,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'wn.penstop2114.d': "The cat stops typing 5 seconds after you stop handwriting. Change it from 2 to 20 seconds in settings",
       'wn.fix2115.t': "Cats respond with the house open",
       'wn.fix2115.d': "The cats now react to touch over an open house tab. If something gets stuck, run \"Unstick the cat\" from the command palette",
+      'wn.shuffle2116.t': 'Shuffle for records',
+      'wn.shuffle2116.d': 'A shuffle button plays the tracks of a record in random order. Starting focus now also resumes music you had paused',
       'wn.floor2111.t': "Floor position",
       'wn.floor2111.d': "Move the cat’s floor to the bottom of the top pane. It stays put when the keyboard opens",
       'wn.lp210.t': 'LP Table',
@@ -24428,6 +24523,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'wn.penstop2114.d': "停止手写 5 秒后猫咪也会停止打字。可以在设置里改成 2 到 20 秒",
       'wn.fix2115.t': "打开小屋时也能触摸猫咪",
       'wn.fix2115.d': "打开小屋标签页时，猫咪也能响应触摸。如果卡住了，请在命令面板运行“解除卡住状态”",
+      'wn.shuffle2116.t': '唱片随机播放',
+      'wn.shuffle2116.d': '点随机按钮即可乱序播放唱片里的曲目。开始专注时，之前暂停的音乐也会继续播放',
       'wn.floor2111.t': "地板位置",
       'wn.floor2111.d': "可以把猫咪的地板移到上方窗格的底部。键盘弹出时它也不会移动",
       'wn.lp210.t': 'LP 唱片台',
@@ -24464,6 +24561,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'wn.penstop2114.d': "Через 5 секунд после того, как ты перестал писать от руки, котик перестаёт печатать. В настройках можно выбрать от 2 до 20 секунд",
       'wn.fix2115.t': "Котики реагируют, даже когда домик открыт",
       'wn.fix2115.d': "Теперь котики откликаются на касания поверх открытой вкладки домика. Если что-то застряло, запусти «Развязать котика» из палитры команд",
+      'wn.shuffle2116.t': 'Пластинки вперемешку',
+      'wn.shuffle2116.d': 'Кнопка перемешивания играет треки пластинки в случайном порядке. Старт фокуса теперь продолжает и музыку, поставленную на паузу',
       'wn.floor2111.t': "Положение пола",
       'wn.floor2111.d': "Пол котика можно перенести вниз верхней панели. Когда открывается клавиатура, он остаётся на месте",
       'wn.lp210.t': 'Стол с пластинками',
@@ -40962,6 +41061,7 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'lp.rep.all': '전체 반복',
       'lp.rep.one': '한 곡 반복',
       'lp.repTip': '누르면 {next}',
+      'lp.shuffle': '섞어 듣기',
       'lp.nextLp': '다음 LP',
       'lp.dragHint': '판과 곡은 끌어서 순서를 바꿔요. 위에서 아래로, 왼쪽에서 오른쪽으로 이어 재생돼요.',
       'lp.handle': '끌어서 순서 바꾸기',
@@ -41062,6 +41162,7 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'lp.rep.all': 'Repeat all',
       'lp.rep.one': 'Repeat one',
       'lp.repTip': 'click for {next}',
+      'lp.shuffle': 'Shuffle',
       'lp.nextLp': 'Next LP',
       'lp.dragHint': 'Drag records and tracks to reorder them. Playback runs top to bottom, left to right.',
       'lp.handle': 'Drag to reorder',
@@ -41162,6 +41263,7 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'lp.rep.all': '全部循环',
       'lp.rep.one': '单曲循环',
       'lp.repTip': '点击切换为{next}',
+      'lp.shuffle': '随机播放',
       'lp.nextLp': '下一张',
       'lp.dragHint': '拖动唱片和曲目可调整顺序，播放按从上到下、从左到右进行。',
       'lp.handle': '拖动调整顺序',
@@ -41262,6 +41364,7 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'lp.rep.all': 'Повтор всех',
       'lp.rep.one': 'Повтор трека',
       'lp.repTip': 'нажми: {next}',
+      'lp.shuffle': 'Вперемешку',
       'lp.nextLp': 'Следующая',
       'lp.dragHint': 'Пластинки и треки можно перетаскивать, чтобы менять порядок. Играют сверху вниз и слева направо.',
       'lp.handle': 'Перетащить',
@@ -41287,6 +41390,7 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
   const I = typeof module === 'object' && module.exports && module.exports.UI ? module.exports : root.I18N;
   if (!I) return;
   I.NEWS = [
+    { v: '2.11.6', rows: [['shuffle2116', 'sparkle', null]] },
     { v: '2.11.5', rows: [['fix2115', 'paw', null]] },
     { v: '2.11.4', rows: [['penstop2114', 'sparkle', null]] },
     { v: '2.11.3', rows: [['pen2113', 'sparkle', null]] },
@@ -41335,6 +41439,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'wn.penstop2114.d': "손글씨를 멈추면 5초 뒤 고양이도 타이핑을 멈춰요. 설정에서 2~20초로 바꿀 수 있어요",
       'wn.fix2115.t': "하우스가 열려 있어도 고양이를 만질 수 있어요",
       'wn.fix2115.d': "하우스 탭 위에서도 고양이가 터치에 반응해요. 꼬였을 땐 명령에서 \"꼬인 것 풀기\"를 쓰세요",
+      'wn.shuffle2116.t': 'LP 섞어 듣기',
+      'wn.shuffle2116.d': '섞기 단추로 LP 안의 곡을 아무 순서로 들어요. 집중을 시작하면 멈춰 둔 음악도 이어 틀어요',
       'wn.floor2111.t': "바닥 위치",
       'wn.floor2111.d': "고양이가 서 있을 바닥을 위쪽 창 아래로 옮길 수 있어요. 키보드가 올라와도 제자리에 있어요",
       'wn.lp210.t': 'LP 테이블',
@@ -41371,6 +41477,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'wn.penstop2114.d': "The cat stops typing 5 seconds after you stop handwriting. Change it from 2 to 20 seconds in settings",
       'wn.fix2115.t': "Cats respond with the house open",
       'wn.fix2115.d': "The cats now react to touch over an open house tab. If something gets stuck, run \"Unstick the cat\" from the command palette",
+      'wn.shuffle2116.t': 'Shuffle for records',
+      'wn.shuffle2116.d': 'A shuffle button plays the tracks of a record in random order. Starting focus now also resumes music you had paused',
       'wn.floor2111.t': "Floor position",
       'wn.floor2111.d': "Move the cat’s floor to the bottom of the top pane. It stays put when the keyboard opens",
       'wn.lp210.t': 'LP Table',
@@ -41407,6 +41515,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'wn.penstop2114.d': "停止手写 5 秒后猫咪也会停止打字。可以在设置里改成 2 到 20 秒",
       'wn.fix2115.t': "打开小屋时也能触摸猫咪",
       'wn.fix2115.d': "打开小屋标签页时，猫咪也能响应触摸。如果卡住了，请在命令面板运行“解除卡住状态”",
+      'wn.shuffle2116.t': '唱片随机播放',
+      'wn.shuffle2116.d': '点随机按钮即可乱序播放唱片里的曲目。开始专注时，之前暂停的音乐也会继续播放',
       'wn.floor2111.t': "地板位置",
       'wn.floor2111.d': "可以把猫咪的地板移到上方窗格的底部。键盘弹出时它也不会移动",
       'wn.lp210.t': 'LP 唱片台',
@@ -41443,6 +41553,8 @@ for (const lang of Object.keys(UI)) Object.assign(I.UI[lang], UI[lang]);
       'wn.penstop2114.d': "Через 5 секунд после того, как ты перестал писать от руки, котик перестаёт печатать. В настройках можно выбрать от 2 до 20 секунд",
       'wn.fix2115.t': "Котики реагируют, даже когда домик открыт",
       'wn.fix2115.d': "Теперь котики откликаются на касания поверх открытой вкладки домика. Если что-то застряло, запусти «Развязать котика» из палитры команд",
+      'wn.shuffle2116.t': 'Пластинки вперемешку',
+      'wn.shuffle2116.d': 'Кнопка перемешивания играет треки пластинки в случайном порядке. Старт фокуса теперь продолжает и музыку, поставленную на паузу',
       'wn.floor2111.t': "Положение пола",
       'wn.floor2111.d': "Пол котика можно перенести вниз верхней панели. Когда открывается клавиатура, он остаётся на месте",
       'wn.lp210.t': 'Стол с пластинками',
@@ -75688,6 +75800,7 @@ const LP_ICONS = {
   next: '<path d="M16 5h2v14h-2zM4 5v14l11-7z"/>',
 };
 const lpIcon = (k) => `<svg class="lp-i" viewBox="0 0 24 24" aria-hidden="true">${LP_ICONS[k]}</svg>`;
+const LP_SHUF_SVG = '<svg class="lp-s" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>';
 const LP_REP_SVG = '<svg class="lp-s" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2l4 4-4 4M3 11V9a3 3 0 013-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 01-3 3H3"/></svg>';
 const LP_PLUS = '<svg class="lp-plus" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="M5 1.5h2v3.5h3.5v2H7v3.5H5V7H1.5V5H5z"/></svg>';
 const LP_BASE_COLOR = { key: 'lpc_black', hex: '#1c1c22' };
@@ -75741,6 +75854,7 @@ function lpPanel() {
       <div class="lp-disc ${playing ? 'spin' : ''}">${lpCanvas(st.hex, st.pat, cur ? cur.label : '#f2c14e')}</div>
       <div class="lp-mid"><div class="lp-song" title="${esc(tr ? tr.title : '')}">${esc(tr ? tr.title : t('lp.idle'))}</div><div class="lp-album">${sub}</div></div>
       <div class="lp-ctl">
+        <button class="lp-ic rep ${L.shuffle ? 'on' : ''}" data-lp-shuf="${L.shuffle ? '' : '1'}" title="${esc(t('lp.shuffle'))}" aria-label="${esc(t('lp.shuffle'))}" aria-pressed="${!!L.shuffle}">${LP_SHUF_SVG}</button>
         <button class="lp-ic" data-lp-ctl="prev" title="${esc(t('lp.prev'))}" aria-label="${esc(t('lp.prev'))}" ${dis}>${lpIcon('prev')}</button>
         <button class="lp-ic main" data-lp-ctl="toggle" title="${esc(t(playing ? 'lp.pause' : 'lp.play'))}" aria-label="${esc(t(playing ? 'lp.pause' : 'lp.play'))}" ${dis}>${lpIcon(playing ? 'pause' : 'play')}</button>
         <button class="lp-ic" data-lp-ctl="next" title="${esc(t('lp.next'))}" aria-label="${esc(t('lp.next'))}" ${dis}>${lpIcon('next')}</button>
@@ -75852,6 +75966,7 @@ function bindLp(view) {
   }
   const FN = { toggle: () => pet.lpToggle(), prev: () => pet.lpPrev(), next: () => pet.lpNext() };
   for (const b of $$('[data-lp-ctl]', view)) b.addEventListener('click', async () => lpDone(await FN[b.dataset.lpCtl]()));
+  for (const b of $$('[data-lp-shuf]', view)) b.addEventListener('click', async () => lpDone(await pet.lpShuffle(b.dataset.lpShuf === '1')));
   for (const b of $$('[data-lp-rep]', view)) b.addEventListener('click', async () => lpDone(await pet.lpRepeat(b.dataset.lpRep)));
   const bar = $('#lp-bar', view);
   if (bar) {

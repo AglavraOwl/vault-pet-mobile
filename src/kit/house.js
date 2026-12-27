@@ -2208,6 +2208,7 @@ const LP_ICONS = {
   next: '<path d="M16 5h2v14h-2zM4 5v14l11-7z"/>',
 };
 const lpIcon = (k) => `<svg class="lp-i" viewBox="0 0 24 24" aria-hidden="true">${LP_ICONS[k]}</svg>`;
+const LP_SHUF_SVG = '<svg class="lp-s" viewBox="0 0 24 24" aria-hidden="true"><path d="M16 3h5v5M4 20L21 3M21 16v5h-5M15 15l6 6M4 4l5 5"/></svg>';
 const LP_REP_SVG = '<svg class="lp-s" viewBox="0 0 24 24" aria-hidden="true"><path d="M17 2l4 4-4 4M3 11V9a3 3 0 013-3h15M7 22l-4-4 4-4M21 13v2a3 3 0 01-3 3H3"/></svg>';
 const LP_PLUS = '<svg class="lp-plus" viewBox="0 0 12 12" fill="currentColor" aria-hidden="true"><path d="M5 1.5h2v3.5h3.5v2H7v3.5H5V7H1.5V5H5z"/></svg>';
 const LP_BASE_COLOR = { key: 'lpc_black', hex: '#1c1c22' };
@@ -2261,6 +2262,7 @@ function lpPanel() {
       <div class="lp-disc ${playing ? 'spin' : ''}">${lpCanvas(st.hex, st.pat, cur ? cur.label : '#f2c14e')}</div>
       <div class="lp-mid"><div class="lp-song" title="${esc(tr ? tr.title : '')}">${esc(tr ? tr.title : t('lp.idle'))}</div><div class="lp-album">${sub}</div></div>
       <div class="lp-ctl">
+        <button class="lp-ic rep ${L.shuffle ? 'on' : ''}" data-lp-shuf="${L.shuffle ? '' : '1'}" title="${esc(t('lp.shuffle'))}" aria-label="${esc(t('lp.shuffle'))}" aria-pressed="${!!L.shuffle}">${LP_SHUF_SVG}</button>
         <button class="lp-ic" data-lp-ctl="prev" title="${esc(t('lp.prev'))}" aria-label="${esc(t('lp.prev'))}" ${dis}>${lpIcon('prev')}</button>
         <button class="lp-ic main" data-lp-ctl="toggle" title="${esc(t(playing ? 'lp.pause' : 'lp.play'))}" aria-label="${esc(t(playing ? 'lp.pause' : 'lp.play'))}" ${dis}>${lpIcon(playing ? 'pause' : 'play')}</button>
         <button class="lp-ic" data-lp-ctl="next" title="${esc(t('lp.next'))}" aria-label="${esc(t('lp.next'))}" ${dis}>${lpIcon('next')}</button>
@@ -2372,6 +2374,7 @@ function bindLp(view) {
   }
   const FN = { toggle: () => pet.lpToggle(), prev: () => pet.lpPrev(), next: () => pet.lpNext() };
   for (const b of $$('[data-lp-ctl]', view)) b.addEventListener('click', async () => lpDone(await FN[b.dataset.lpCtl]()));
+  for (const b of $$('[data-lp-shuf]', view)) b.addEventListener('click', async () => lpDone(await pet.lpShuffle(b.dataset.lpShuf === '1')));
   for (const b of $$('[data-lp-rep]', view)) b.addEventListener('click', async () => lpDone(await pet.lpRepeat(b.dataset.lpRep)));
   const bar = $('#lp-bar', view);
   if (bar) {

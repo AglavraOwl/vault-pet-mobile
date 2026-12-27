@@ -19,6 +19,8 @@ class LpPlayer {
     this.cache = null; // { at, folder, base }
     this.focusStarted = false; // 집중 시작으로 튼 음악인가 (쉬거나 끝나면 같이 멈춘다)
     this.lastError = '';
+    this.bag = null; // 섞어 듣기의 순서 { album, files } (저장하지 않는다)
+    this.random = Math.random;
     this.durQueue = [];
     this.durPending = new Set();
     this.durBusy = false;
@@ -45,6 +47,60 @@ class LpPlayer {
   repeat() {
     const r = this.host.settings.get('lpRepeat');
     return LP.REPEATS.includes(r) ? r : 'off';
+  }
+
+  shuffle() {
+    return this.host.settings.get('lpShuffle') === true;
+  }
+
+  // ---------- 섞어 듣기: 선반은 그대로, LP 안의 곡만 섞는다. 한 바퀴 안에서는 같은 곡이 두 번 안 나온다 ----------
+
+  mix(list) {
+    const out = list.slice();
+    for (let i = out.length - 1; i > 0; i--) {
+      const j = Math.floor(this.random() * (i + 1));
+      [out[i], out[j]] = [out[j], out[i]];
+    }
+    return out;
+  }
+
+  // 앨범 al 의 섞은 순서. 처음 만들 때는 틀고 있는 곡이 맨 앞. 그사이 없어진 곡은 빼고 새 곡은 뒤에 붙인다
+  bagFor(al) {
+    const names = al.tracks.map((t) => t.file);
+    if (!this.bag || this.bag.album !== al.key) {
+      const first = this.now && this.now.album === al.key ? this.now.file : null;
+      const rest = this.mix(names.filter((f) => f !== first));
+      this.bag = { album: al.key, files: first == null ? rest : [first, ...rest] };
+    }
+    const kept = this.bag.files.filter((f) => names.includes(f));
+    this.bag.files = kept.concat(this.mix(names.filter((f) => !kept.includes(f))));
+    return this.bag.files;
+  }
+
+  // 섞어 듣기로 LP 를 새로 시작할 때의 첫 곡 (방금 튼 곡은 피한다)
+  randomIdx(al) {
+    let idxs = al.tracks.map((t, i) => i);
+    if (this.now && this.now.album === al.key && idxs.length > 1) idxs = idxs.filter((i) => al.tracks[i].file !== this.now.file);
+    return idxs[Math.floor(this.random() * idxs.length)] || 0;
+  }
+
+  // 같은 LP 안에서 step(+1 · -1)만큼 떨어진 곡 번호. 없으면 -1
+  stepIn(al, step) {
+    if (!this.shuffle()) {
+      const i = this.now.idx + step;
+      return i >= 0 && i < al.tracks.length ? i : -1;
+    }
+    const files = this.bagFor(al);
+    const at = files.indexOf(this.now.file);
+    const file = at < 0 ? undefined : files[at + step];
+    return al.tracks.findIndex((t) => t.file === file);
+  }
+
+  setShuffle(on) {
+    this.host.settings.set({ lpShuffle: on === true });
+    this.bag = null;
+    this.changed();
+    return true;
   }
 
   // ---------- 폴더 → 앨범 (저장된 순서대로) ----------
@@ -198,9 +254,13 @@ class LpPlayer {
   }
 
   // 앨범 album 의 idx 번째 곡을 튼다. 되면 true
-  play(albumKey, idx = 0, byFocus = false) {
+  play(albumKey, idx = 0, byFocus = false, keepBag = false) {
     if (!this.owned()) return false;
     const al = this.findAlbum(albumKey);
+    if (idx === null) {
+      keepBag = false; // 새 바퀴
+      idx = al ? this.randomIdx(al) : 0;
+    }
     const tr = al && al.tracks[idx];
     if (!tr) return false;
     const file = this.app.vault.getAbstractFileByPath(tr.path);
@@ -208,25 +268,36 @@ class LpPlayer {
     const a = this.ensureAudio();
     this.lastError = '';
     this.now = { album: al.key, idx, file: tr.file };
+    if (!keepBag) this.bag = null;
     this.focusStarted = byFocus;
     a.loop = this.repeat() === 'one';
     a.src = this.app.vault.getResourcePath(file);
     a.volume = this.volume();
     this.host.state.set({ lpLast: al.key });
-    const p = a.play();
-    if (p && p.catch) p.catch(() => this.changed());
+    this.resume();
     this.changed();
     return true;
+  }
+
+  // 기기가 재생을 거절하면 홈에 알려 준다 (곡을 바꾸느라 끊긴 것은 실패가 아니다)
+  resume() {
+    this.lastError = '';
+    const p = this.audio.play();
+    if (p && p.catch) {
+      p.catch((e) => {
+        if (e && e.name === 'AbortError') return;
+        this.lastError = 'play';
+        this.changed();
+      });
+    }
   }
 
   toggle() {
     const a = this.audio;
     if (!a || !this.now) return false;
     this.focusStarted = false; // 직접 만졌으면 집중과 상관없이 둔다
-    if (a.paused) {
-      const p = a.play();
-      if (p && p.catch) p.catch(() => this.changed());
-    } else a.pause();
+    if (a.paused) this.resume();
+    else a.pause();
     return true;
   }
 
@@ -236,12 +307,13 @@ class LpPlayer {
     const albums = this.albums();
     const ai = albums.findIndex((a) => a.key === this.now.album);
     if (ai < 0) return null;
-    if (this.now.idx + 1 < albums[ai].tracks.length) return { album: albums[ai].key, idx: this.now.idx + 1 };
+    const i = this.stepIn(albums[ai], 1);
+    if (i >= 0) return { album: albums[ai].key, idx: i };
     for (let k = 1; k <= albums.length; k++) {
       const j = ai + k;
       if (j >= albums.length && this.repeat() !== 'all') return null;
       const al = albums[j % albums.length];
-      if (al.tracks.length) return { album: al.key, idx: 0 };
+      if (al.tracks.length) return { album: al.key, idx: this.shuffle() ? null : 0 };
     }
     return null;
   }
@@ -252,10 +324,11 @@ class LpPlayer {
     const albums = this.albums();
     const ai = albums.findIndex((a) => a.key === this.now.album);
     if (ai < 0) return this.stop();
-    if (this.now.idx + 1 < albums[ai].tracks.length) return this.play(albums[ai].key, this.now.idx + 1);
+    const i = this.stepIn(albums[ai], 1);
+    if (i >= 0) return this.play(albums[ai].key, i, false, true);
     for (let k = 1; k <= albums.length; k++) {
       const al = albums[(ai + k) % albums.length];
-      if (al.tracks.length) return this.play(al.key, 0);
+      if (al.tracks.length) return this.play(al.key, this.shuffle() ? null : 0);
     }
     return this.stop();
   }
@@ -270,7 +343,14 @@ class LpPlayer {
       this.changed();
       return true;
     }
-    if (this.now.idx > 0) return this.play(this.now.album, this.now.idx - 1);
+    const i = this.stepIn(albums[ai], -1);
+    if (i >= 0) return this.play(this.now.album, i, false, true);
+    // 섞어 듣기의 첫 곡이면 그 곡을 처음부터
+    if (this.shuffle()) {
+      this.audio.currentTime = 0;
+      this.changed();
+      return true;
+    }
     for (let k = 1; k <= albums.length; k++) {
       const al = albums[(ai - k + albums.length * 2) % albums.length];
       if (al.tracks.length) return this.play(al.key, al.tracks.length - 1);
@@ -312,6 +392,7 @@ class LpPlayer {
       this.audio.load();
     }
     this.now = null;
+    this.bag = null;
     this.focusStarted = false;
     this.changed();
     return true;
@@ -320,7 +401,7 @@ class LpPlayer {
   onEnded() {
     if (!this.now) return;
     const nx = this.trackAfter();
-    if (nx) this.play(nx.album, nx.idx, this.focusStarted);
+    if (nx) this.play(nx.album, nx.idx, this.focusStarted, true);
     else this.stop();
   }
 
@@ -398,15 +479,15 @@ class LpPlayer {
   }
 
   // ---------- 집중 시간과 같이 (설정 lpFocusAuto, 기본 꺼짐) ----------
-  // 집중이 켜지면 마지막 앨범(없으면 첫 앨범)을 틀거나 멈춘 곡을 잇고, 집중이 끝나거나 쉬는 시간이면 멈춘다. 직접 켠 음악은 건드리지 않는다
+  // 집중이 켜지면 마지막 앨범(없으면 첫 앨범)을 틀거나 멈춘 곡을 잇고(직접 멈춘 곡도), 집중이 끝나거나 쉬는 시간이면 멈춘다.
+  // 이미 직접 틀어 둔 음악은 건드리지 않는다. info.on 은 집중이 새로 시작될 때만 온다
   focusSync(info) {
     if (!this.owned() || this.host.settings.get('lpFocusAuto') !== true) return;
     if (info && info.on) {
       if (this.audio && this.now) {
-        if (this.audio.paused && !this.focusStarted) return; // 직접 멈춘 음악은 이어 주지 않는다
         if (this.audio.paused) {
-          const p = this.audio.play();
-          if (p && p.catch) p.catch(() => {});
+          this.focusStarted = true;
+          this.resume();
         }
         return;
       }
@@ -414,7 +495,7 @@ class LpPlayer {
       if (!albums.length) return;
       const last = this.host.state.get('lpLast');
       const al = albums.find((x) => x.key === last) || albums[0];
-      this.play(al.key, 0, true);
+      this.play(al.key, this.shuffle() ? null : 0, true);
     } else if (this.focusStarted && this.audio && !this.audio.paused) {
       this.audio.pause();
     }
@@ -487,6 +568,7 @@ class LpPlayer {
       folder: this.folder(),
       vol: this.volume(),
       repeat: this.repeat(),
+      shuffle: this.shuffle(),
       focusAuto: s.get('lpFocusAuto') === true,
       style: { color: def.color, hex: def.hex, pat: def.pat, pattern: def.pattern },
       albums: [],

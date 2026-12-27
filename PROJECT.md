@@ -74,6 +74,7 @@ The upstream GitHub Action does not run on the fork; releases are created by han
 | 2.11.3 | **Pen typing animation** (`pen.js`): cat types while a stylus draws on a `<canvas>`/`<svg>`. Idle timer also counts pointer/touch. |
 | 2.11.4 | Pen stop time separate from keyboard: `penStopSec` (default 5 s, 2–20), keyboard stays 20 s (`TYPE_STOP`). |
 | 2.11.5 | Bridge attached to the **house iframe**; lost-`touchend` recovery; stage hit-tests use the *applied* overlay rect; keyboard detection reworked; stage refits on focus/viewport/1 s watchdog; touch devices keep cats/cards below tab bar and note header; commands **Unstick the cat** and **Show cat layout diagnostics**; a cat that hangs in the air >1.2 s can be grabbed. |
+| 2.11.6 | LP player: **shuffle** button (random order inside a record, `lp.js` `bag`); starting focus now resumes music that was paused by hand (music already playing is still left alone); a refused `play()` shows the player error line. |
 
 ## 6. How it works (read before debugging)
 
@@ -145,6 +146,7 @@ Be open that the code was written with AI assistance. The owner posts; Claude dr
 - 2.11.3–2.11.4: pen typing animation works; it kept typing 20 s after lifting the pen (fixed: 5 s default).
 - 2.11.4: basics work. Problems A (keyboard/floor/drag) and house-open stuck state described in section 8.
 - Toy tried: yarn ball (see section 8B).
+- 2.11.5: LP player unlocked; adding files and playback work, music keeps playing. Focus start did not start the music (likely because it had been paused by hand; fixed in 2.11.6, unconfirmed). Uses 10-minute Tabletop Audio tracks in random order as a time cue.
 
 ## 11. Handy snippets
 

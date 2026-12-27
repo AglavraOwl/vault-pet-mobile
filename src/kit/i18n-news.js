@@ -9,6 +9,7 @@
   const I = typeof module === 'object' && module.exports && module.exports.UI ? module.exports : root.I18N;
   if (!I) return;
   I.NEWS = [
+    { v: '2.11.6', rows: [['shuffle2116', 'sparkle', null]] },
     { v: '2.11.5', rows: [['fix2115', 'paw', null]] },
     { v: '2.11.4', rows: [['penstop2114', 'sparkle', null]] },
     { v: '2.11.3', rows: [['pen2113', 'sparkle', null]] },
@@ -57,6 +58,8 @@
       'wn.penstop2114.d': "손글씨를 멈추면 5초 뒤 고양이도 타이핑을 멈춰요. 설정에서 2~20초로 바꿀 수 있어요",
       'wn.fix2115.t': "하우스가 열려 있어도 고양이를 만질 수 있어요",
       'wn.fix2115.d': "하우스 탭 위에서도 고양이가 터치에 반응해요. 꼬였을 땐 명령에서 \"꼬인 것 풀기\"를 쓰세요",
+      'wn.shuffle2116.t': 'LP 섞어 듣기',
+      'wn.shuffle2116.d': '섞기 단추로 LP 안의 곡을 아무 순서로 들어요. 집중을 시작하면 멈춰 둔 음악도 이어 틀어요',
       'wn.floor2111.t': "바닥 위치",
       'wn.floor2111.d': "고양이가 서 있을 바닥을 위쪽 창 아래로 옮길 수 있어요. 키보드가 올라와도 제자리에 있어요",
       'wn.lp210.t': 'LP 테이블',
@@ -93,6 +96,8 @@
       'wn.penstop2114.d': "The cat stops typing 5 seconds after you stop handwriting. Change it from 2 to 20 seconds in settings",
       'wn.fix2115.t': "Cats respond with the house open",
       'wn.fix2115.d': "The cats now react to touch over an open house tab. If something gets stuck, run \"Unstick the cat\" from the command palette",
+      'wn.shuffle2116.t': 'Shuffle for records',
+      'wn.shuffle2116.d': 'A shuffle button plays the tracks of a record in random order. Starting focus now also resumes music you had paused',
       'wn.floor2111.t': "Floor position",
       'wn.floor2111.d': "Move the cat’s floor to the bottom of the top pane. It stays put when the keyboard opens",
       'wn.lp210.t': 'LP Table',
@@ -129,6 +134,8 @@
       'wn.penstop2114.d': "停止手写 5 秒后猫咪也会停止打字。可以在设置里改成 2 到 20 秒",
       'wn.fix2115.t': "打开小屋时也能触摸猫咪",
       'wn.fix2115.d': "打开小屋标签页时，猫咪也能响应触摸。如果卡住了，请在命令面板运行“解除卡住状态”",
+      'wn.shuffle2116.t': '唱片随机播放',
+      'wn.shuffle2116.d': '点随机按钮即可乱序播放唱片里的曲目。开始专注时，之前暂停的音乐也会继续播放',
       'wn.floor2111.t': "地板位置",
       'wn.floor2111.d': "可以把猫咪的地板移到上方窗格的底部。键盘弹出时它也不会移动",
       'wn.lp210.t': 'LP 唱片台',
@@ -165,6 +172,8 @@
       'wn.penstop2114.d': "Через 5 секунд после того, как ты перестал писать от руки, котик перестаёт печатать. В настройках можно выбрать от 2 до 20 секунд",
       'wn.fix2115.t': "Котики реагируют, даже когда домик открыт",
       'wn.fix2115.d': "Теперь котики откликаются на касания поверх открытой вкладки домика. Если что-то застряло, запусти «Развязать котика» из палитры команд",
+      'wn.shuffle2116.t': 'Пластинки вперемешку',
+      'wn.shuffle2116.d': 'Кнопка перемешивания играет треки пластинки в случайном порядке. Старт фокуса теперь продолжает и музыку, поставленную на паузу',
       'wn.floor2111.t': "Положение пола",
       'wn.floor2111.d': "Пол котика можно перенести вниз верхней панели. Когда открывается клавиатура, он остаётся на месте",
       'wn.lp210.t': 'Стол с пластинками',
