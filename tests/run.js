@@ -65,8 +65,53 @@ test('measure: 글자·링크·옵시디언 기능을 센다', () => {
   assert.strictEqual(m.embed, 1);
   assert.strictEqual(m.callout, 1);
   assert.ok(m.chars > 10);
-  assert.deepStrictEqual(measure(''), { chars: 0, words: 0, links: 0, tag: 0, task: 0, done: 0, head: 0, embed: 0, callout: 0, prop: 0 });
+  assert.deepStrictEqual(measure(''), { chars: 0, words: 0, links: 0, tag: 0, task: 0, done: 0, head: 0, embed: 0, callout: 0, prop: 0, tn: 0 });
   assert.strictEqual(m.prop, 1, '앞머리 속성 tags (2.0.0)');
+});
+
+test('measure: TaskNotes 로 끝낸 작업을 앞머리에서 센다 (2.12.0, 이슈 #25)', () => {
+  const tn = (front) => measure('---\n' + front + '\n---\n작업 설명').tn;
+  assert.strictEqual(tn('title: 장보기\nstatus: done\ncompletedDate: 2026-12-01\ntags:\n  - task'), 1);
+  assert.strictEqual(tn('status: open\ntags:\n  - task'), 0, '아직 안 끝냄');
+  assert.strictEqual(tn('completedDate:'), 0, '빈 값');
+  assert.strictEqual(tn('completedDate: null'), 0);
+  assert.strictEqual(tn('completedDate: ""'), 0);
+  assert.strictEqual(tn('recurrence: FREQ=DAILY\ncomplete_instances:\n  - "2026-11-29"\n  - "2026-11-30"\ntags:\n  - task'), 2, '반복 작업: 블록 목록');
+  assert.strictEqual(tn('complete_instances: ["2026-11-29", "2026-11-30", "2026-12-01"]'), 3, '반복 작업: 한 줄 목록');
+  assert.strictEqual(tn('complete_instances: []'), 0);
+  assert.strictEqual(measure('completedDate: 2026-12-01\n본문').tn, 0, '앞머리가 아닌 본문은 안 센다');
+});
+
+test('usage: TaskNotes 작업은 끝낸 할 일로 한 번만 세고, 2.12.0 전 기록은 기준만 잡는다 (이슈 #25)', () => {
+  const doneOf = (u) => {
+    let d = 0;
+    for (const [, b] of u.eachBucket()) d += (b.t && b.t.done) || 0;
+    return d;
+  };
+  const note = (front) => measure('---\ntags:\n  - task\n' + front + '\n---\n작업 설명');
+  const u = new UsageTracker();
+  u.observe('작업/장보기.md', note('status: open'), new Date(), { baseline: true });
+  u.observe('작업/장보기.md', note('status: done\ncompletedDate: 2026-12-01'), new Date());
+  assert.strictEqual(doneOf(u), 1, '끝내면 1');
+  u.observe('작업/장보기.md', note('status: open'), new Date());
+  u.observe('작업/장보기.md', note('status: done\ncompletedDate: 2026-12-02'), new Date());
+  assert.strictEqual(doneOf(u), 1, '다시 열었다 끝내도 1');
+  // 보관(다른 폴더로 옮김)해도 다시 세지 않는다
+  u.rename('작업/장보기.md', '보관/장보기.md');
+  u.observe('보관/장보기.md', note('status: done\ncompletedDate: 2026-12-02'), new Date());
+  assert.strictEqual(doneOf(u), 1, '옮겨도 1');
+  // 반복 작업은 끝낸 날마다 하나
+  u.observe('작업/운동.md', note('complete_instances: []'), new Date(), { baseline: true });
+  u.observe('작업/운동.md', note('complete_instances: ["2026-12-01"]'), new Date());
+  u.observe('작업/운동.md', note('complete_instances: ["2026-12-01", "2026-12-02"]'), new Date());
+  assert.strictEqual(doneOf(u), 3);
+  // 2.12.0 전 기록(TaskNotes 칸이 없음): 이미 끝내 둔 작업은 기준만 잡는다
+  const old = new UsageTracker();
+  old.observe('작업/옛것.md', note('status: done\ncompletedDate: 2026-10-01'), new Date(), { baseline: true });
+  const rec = Object.values(old.data.files)[0];
+  rec.length -= 1; // TaskNotes 칸을 떼어 2.11 기록처럼
+  old.observe('작업/옛것.md', note('status: done\ncompletedDate: 2026-10-01\npriority: high'), new Date());
+  assert.strictEqual(doneOf(old), 0, '업데이트 뒤 처음 고친 옛 작업은 안 센다');
 });
 
 test('usage: 처음 본 노트는 기준만 잡고, 늘어난 만큼만 센다 (지웠다 다시 쓰기는 0)', () => {
@@ -624,6 +669,131 @@ test('stage: 떠 있는 작은 상태 표시줄 위가 아니라 작업 영역 �
     globalThis.document = prev;
   }
 });
+// 폰인 척하고 fn 을 부른다
+async function asPhone(fn) {
+  fakeObsidian.Platform = { isMobile: true, isPhone: true };
+  try {
+    return await fn();
+  } finally {
+    delete fakeObsidian.Platform;
+  }
+}
+test('mobile: 바닥은 아래쪽 막대 · 편집 도구 막대 · 키보드 중 가장 위에 있는 것이다', () => asPhone(() => {
+  const { PetStage } = require(path.join(src, 'plugin/stage'));
+  const box = (left, top, right, bottom) => ({ left, top, right, bottom, width: right - left, height: bottom - top });
+  const prev = [globalThis.document, globalThis.window];
+  const run = (bars, vv, safe = 0) => {
+    globalThis.window = { innerWidth: 412, innerHeight: 900, visualViewport: vv };
+    globalThis.document = {
+      querySelector: (q) => (q === '.workspace' ? { getBoundingClientRect: () => box(0, 0, 412, 900) } : null),
+      querySelectorAll: () => bars.map((b) => ({ getBoundingClientRect: () => b })),
+    };
+    const st = new PetStage({}, {});
+    st.safeBottom = safe;
+    return st.rect().bottom;
+  };
+  const full = { offsetTop: 0, height: 900 };
+  try {
+    assert.strictEqual(run([box(48, 816, 364, 868)], full), 816); // 떠 있는 내비게이션 막대
+    assert.strictEqual(run([box(48, 902, 364, 954)], full, 34), 866); // 스크롤로 숨으면 홈 표시줄 위
+    assert.strictEqual(run([box(0, 540, 412, 584)], full), 540); // 편집 도구 막대
+    assert.strictEqual(run([], { offsetTop: 0, height: 560 }), 560); // 키보드가 화면만 덮을 때
+  } finally {
+    [globalThis.document, globalThis.window] = prev;
+  }
+}));
+test('mobile: 터치 다리가 톡 · 두 번 톡 · 길게 · 끌기를 마우스 사건으로 옮기고, 빗나간 터치는 건드리지 않는다', async () => {
+  const { TouchBridge, LONG_MS, SLOP } = require(path.join(src, 'plugin/touch'));
+  const prev = globalThis.window;
+  globalThis.window = { setTimeout, clearTimeout };
+  const got = [];
+  const el = { tagName: 'CANVAS', id: 'pet', dispatchEvent: (e) => got.push(e.type + (e.button ? e.button : '')) };
+  const doc = { elementFromPoint: () => el, getElementById: () => el, dispatchEvent: el.dispatchEvent };
+  const W = { document: doc, __kcHit: (x, y) => (x < 50 ? { x, y } : null), MouseEvent: class { constructor(type, o) { Object.assign(this, o, { type }); } } };
+  let left = 0;
+  const b = new TouchBridge({ frame: { win: W }, hidden: false, rect: () => ({ left: 0, top: 0, right: 400, bottom: 800 }), leave: () => left++ });
+  let kept = 0;
+  const ev = (x, y, on = true, target = null) => {
+    const t = { identifier: 1, clientX: x, clientY: y };
+    return { touches: on ? [t] : [], changedTouches: [t], target, cancelable: true, preventDefault: () => kept++, stopImmediatePropagation() {} };
+  };
+  const take = () => got.splice(0).join(' ');
+  try {
+    b.start(ev(10, 10));
+    b.end(ev(10, 10, false), false);
+    assert.strictEqual(take(), 'mousemove mousedown mouseup click');
+    b.start(ev(12, 10));
+    b.end(ev(12, 10, false), false);
+    assert.ok(take().endsWith('click dblclick'));
+    b.start(ev(10, 10));
+    b.move(ev(10 + SLOP + 5, 10));
+    b.end(ev(10 + SLOP + 5, 10, false), false);
+    assert.strictEqual(take(), 'mousemove mousedown mousemove mouseup');
+    b.start(ev(10, 10));
+    await new Promise((r) => setTimeout(r, LONG_MS + 60));
+    b.end(ev(10, 10, false), false);
+    assert.strictEqual(take(), 'mousemove mousedown contextmenu2 mouseup2 mousemove'); // 쓰다듬기로 세지 않는다
+    // 떼는 사건을 놓쳤어도 다음 터치는 산다
+    b.start(ev(10, 10));
+    b.start(ev(10, 10));
+    assert.ok(take().endsWith('mousemove mousedown'));
+    b.end(ev(10, 10, false), true);
+    take();
+    kept = 0;
+    b.start(ev(300, 300));
+    b.start(ev(10, 10, true, { closest: () => ({}) })); // 서랍 · 메뉴 위
+    assert.deepStrictEqual([take(), kept, left], ['', 0, 2]);
+  } finally {
+    globalThis.window = prev;
+  }
+});
+test('mobile: 커서 장난감 목록이 실제 장난감과 맞고, 폰에서는 안 꺼내진다', () => {
+  const fs = require('fs');
+  const { CURSOR_TOYS } = require(path.join(src, 'plugin/mobile'));
+  const real = new Set();
+  for (const f of fs.readdirSync(path.join(src, 'kit')).filter((x) => /^toyplay\d*\.js$/.test(x))) {
+    let key = null;
+    for (const line of fs.readFileSync(path.join(src, 'kit', f), 'utf8').split('\n')) {
+      const m = line.match(/^\s*C\.(\w+) = \{/);
+      if (m) key = m[1];
+      if (/^\s+cursor: true/.test(line)) real.add(key);
+    }
+  }
+  const pet = fs.readFileSync(path.join(src, 'kit/pet.js'), 'utf8');
+  const modes = [...pet.match(/CURSOR_MODES = new Set\(\[(.+?)\]/)[1].matchAll(/'(\w+)'/g)].map((m) => m[1]);
+  for (const t of require(path.join(src, 'core/shop')).TOYS) {
+    const d = pet.match(new RegExp('^  ' + t.key + ": \\{.*mode: '(\\w+)'", 'm'));
+    if (d && modes.includes(d[1])) real.add(t.key);
+  }
+  assert.deepStrictEqual([...CURSOR_TOYS].sort(), [...real].sort());
+  const { host } = makeHost();
+  assert.ok(host.toyWorks('laser'));
+  return asPhone(() => assert.ok(!host.toyWorks('laser') && host.toyWorks('ball')));
+});
+test('mobile: 폰의 자리 · 보이기 · 저전력은 data.json 의 PC 값을 안 덮는다', () => {
+  const P = Object.create(require(path.join(src, 'plugin/main')).prototype);
+  const kept = {};
+  P.app = { loadLocalStorage: (k) => kept[k] || null, saveLocalStorage: (k, v) => (kept[k] = v) };
+  const disk = { showPet: true, lowPower: false, position: { x: 900, v: 3 }, petName: '모찌' };
+  P.settings = { data: { ...disk } };
+  P.useLocalSettings(disk);
+  assert.strictEqual(P.settings.data.lowPower, true, '폰은 저전력이 기본');
+  assert.strictEqual(P.settings.data.position, null);
+  P.settings.data.showPet = false;
+  P.settings.data.petName = '나비';
+  const out = P.settingsForDisk();
+  assert.deepStrictEqual([out.showPet, out.lowPower, out.position.x, out.petName], [true, false, 900, '나비']);
+});
+test('host: 설정 화면에서 고양이를 껐다 켜면 무대가 다시 생긴다 (3.1.0)', () => {
+  const { host, plugin } = makeHost();
+  let n = 0;
+  const p = plugin || host.plugin;
+  p.mountStage = () => n++;
+  p.updateStatus = p.updateStatus || (() => {});
+  host.setSettings({ showPet: false });
+  host.setSettings({ showPet: true });
+  assert.strictEqual(n, 1);
+});
 test('stage: 고양이는 가운데 편집 영역만 걷고, 사이드바와 오른쪽 아래 알약은 비켜 선다 (2.8.0, 이슈 #22)', () => {
   const { PetStage } = require(path.join(src, 'plugin/stage'));
   const box = (left, top, right, bottom) => ({ left, top, right, bottom, width: right - left, height: bottom - top });
@@ -737,6 +907,53 @@ test('꿈틀 문어 모자: 상점 세트(머리·목·등), 네 언어 이름, 
   for (const lang of I18N.LANGS) assert.ok(I18N.UI[lang]['item.octopushat'], lang + ' item.octopushat');
   const kit = fs.readFileSync(path.join(__dirname, '..', 'src/kit/accessories-7.js'), 'utf8');
   assert.ok(/octopushat: \{[\s\S]*?back\(g, a, c, t\)[\s\S]*?front\(g, a, c, t\)/.test(kit));
+});
+
+test('크리스마스 코스튬 9벌: 상점 값, 칸, 네 언어 이름, 그림이 있고 빌드 목록에 들어간다', () => {
+  const fs = require('fs');
+  const shop = require('../src/core/shop.js');
+  const kit = fs.readFileSync(path.join(__dirname, '..', 'src/kit/accessories-xmas.js'), 'utf8');
+  const want = { snowmanset: 'set', snowglobe: 'head', treeglasses: 'face', uglysweater: 'neck', giftsack: 'back', fireplace: 'back', candycane: 'hand', charitybell: 'hand', moonsleigh: 'effect' };
+  for (const [k, slot] of Object.entries(want)) {
+    const it = shop.ACCESSORIES.filter((x) => x.key === k);
+    assert.strictEqual(it.length, 1, k);
+    assert.ok(it[0].slot === slot && it[0].price > 0 && it[0].level > 0 && !it[0].stars, k);
+    for (const lang of I18N.LANGS) assert.ok(I18N.UI[lang]['item.' + k], lang + ' item.' + k);
+    assert.ok(new RegExp('^    ' + k + ': \\{', 'm').test(kit), k + ' 그림');
+  }
+  assert.deepStrictEqual(shop.ACCESSORIES.find((x) => x.key === 'snowmanset').covers, ['head', 'face', 'neck']);
+  assert.ok(fs.readFileSync(path.join(__dirname, '..', 'scripts/build.js'), 'utf8').includes("'kit/accessories-xmas.js'"));
+});
+
+test('2차 시안 코스튬 10벌: 상점 값, 칸, 네 언어 이름, 그림이 있고 빌드 목록에 들어간다', () => {
+  const fs = require('fs');
+  const shop = require('../src/core/shop.js');
+  const kit = fs.readFileSync(path.join(__dirname, '..', 'src/kit/accessories-10.js'), 'utf8');
+  const want = { cupnoodle: ['set', 1300], vendingcat: ['set', 1700], astrocat: ['set', 2400], birthdaycake: ['head', 800], hamsterwheel: ['head', 900], dimsum: ['head', 700], blanketroll: ['neck', 700], ducklings: ['back', 1100], goldfishbag: ['hand', 600], happypainter: ['hand', 1500] };
+  for (const [k, [slot, price]] of Object.entries(want)) {
+    const it = shop.ACCESSORIES.filter((x) => x.key === k);
+    assert.strictEqual(it.length, 1, k);
+    assert.ok(it[0].slot === slot && it[0].price === price && it[0].level > 0 && !it[0].stars, k);
+    for (const lang of I18N.LANGS) assert.ok(I18N.UI[lang]['item.' + k], lang + ' item.' + k);
+    assert.ok(new RegExp('^    ' + k + ': \\{', 'm').test(kit), k + ' 그림');
+  }
+  assert.deepStrictEqual(shop.ACCESSORIES.find((x) => x.key === 'cupnoodle').covers, ['head', 'neck']);
+  for (const k of ['vendingcat', 'astrocat']) assert.deepStrictEqual(shop.ACCESSORIES.find((x) => x.key === k).covers, ['head', 'face', 'neck'], k);
+  assert.ok(fs.readFileSync(path.join(__dirname, '..', 'scripts/build.js'), 'utf8').includes("'kit/accessories-10.js'"));
+});
+
+test('홈 타일 (3.0): 아는 타일마다 타일과 시트가 있고, 할 일 입력칸은 폼에 이어진다', () => {
+  const house = require('fs').readFileSync(path.join(__dirname, '..', 'src/kit/house.js'), 'utf8');
+  const tiles = house.match(/const TILES = \{([^}]*)\}/)[1];
+  const sheets = house.match(/const SHEETS = \{(.*)\};/)[1];
+  const ids = JSON.parse(house.match(/const HOME_SECTIONS = (\[[^\]]*\]);/)[1].replace(/'/g, '"'));
+  for (const id of ids) {
+    assert.ok(new RegExp('\\b' + id + ': ').test(tiles), '타일 ' + id);
+    if (id !== 'focus' && id !== 'map') assert.ok(new RegExp('\\b' + id + ': ').test(sheets), '시트 ' + id); // 집중과 노트 지도는 타일에서 다 한다
+  }
+  // 빈 자리(div.todo-add)를 폼으로 잘못 잡으면 시트에서 Enter 를 눌렀을 때 하우스가 통째로 새로 읽힌다
+  assert.ok(house.includes("$('form.todo-add', view)"));
+  for (const lang of I18N.LANGS) for (const k of ['focusGo', 'focusOn', 'breakOn', 'pet', 'more', 'quests', 'questsAll', 'notes', 'links']) assert.ok(I18N.UI[lang]['tile.' + k], lang + ' tile.' + k);
 });
 
 test('i18n: 의견 보내기·저장 파일 안내·자랑 카드에 플러그인 이름', () => {
@@ -1225,7 +1442,7 @@ test('focus: 포모도로 반복은 집중 → 5분 쉬기를 4판 잇고, 네 �
   const { host, sent } = makeHost();
   host.setSettings({ focusCycle: true });
   assert.strictEqual(host.settings.get('focusCycle'), true);
-  let now = Date.now();
+  let now = new Date().setHours(9, 0, 0, 0); // 밤에 돌려도 네 판이 자정을 넘지 않게
   host.focusStart(25, 0, now);
   for (let n = 1; n <= 4; n++) {
     const f = host.goals.focusInfo(now);
@@ -1273,6 +1490,13 @@ test('vaultmap: 노트 지도 · 외톨이 노트 · 최근 노트는 읽기만 
   assert.deepStrictEqual(g.nodes.map((n) => n.path).sort(), ['a.md', 'b.md', 'c.md', 'x/d.md'], '두 걸음까지 · 뺀 폴더 빼고');
   assert.ok(g.edges.length >= 3);
   assert.strictEqual(vm.localGraph(app, 'nope.md'), null);
+  // 3.0 홈 타일: 자리가 남으면 볼트의 다른 노트로 채운다. 두 걸음 안쪽은 그대로이고 뺀 폴더는 안 들어간다
+  const all = app.vault.getMarkdownFiles().map((f) => f.path).filter((p) => !ex(p));
+  const gf = vm.localGraph(app, 'a.md', ex, undefined, true);
+  assert.deepStrictEqual(gf.nodes.slice(0, g.nodes.length), g.nodes);
+  assert.deepStrictEqual(gf.nodes.map((n) => n.path).sort(), [...new Set([...all, 'a.md'])].sort());
+  assert.strictEqual(vm.localGraph(app, 'a.md', ex, 3, true).nodes.length, 3, '넘치지 않는다');
+  assert.ok(all.includes(vm.hubNote(app, ex)), '연 노트가 없을 때의 가운데');
   assert.deepStrictEqual(vm.orphanNotes(app, ex), ['lonely.md']);
   assert.deepStrictEqual(vm.recentNotes(app, ex).map((x) => x.path), ['b.md', 'a.md']);
   // 플러그인의 노트 열기: 있는 것만
@@ -1339,11 +1563,11 @@ test('house · 펫 화면: 하우스가 부르는 pet.* 통로는 frame.js 에 �
   assert.ok(!fs.existsSync(path.join(src, 'core/craving.js')), 'craving.js');
 });
 
-test('home: 칸 순서 · 보이기 설정은 아는 칸만 겹치지 않게, 기본 순서는 목표 · 오늘 · 노트 지도 · 할 일 · 고양이 · 퀘스트 · 최근 노트 (2.0.1)', async () => {
+test('home: 칸 순서 · 보이기 설정은 아는 칸만 겹치지 않게, 기본 순서는 목표 · 집중 · 고양이 · 할 일 · 퀘스트 · LP · 노트 지도 (3.0)', async () => {
   const fs = require('fs');
   const house = fs.readFileSync(path.join(src, 'kit/house.js'), 'utf8');
   const order = (code) => JSON.parse(code.match(/const HOME_SECTIONS = (\[[^\]]*\]);/)[1].replace(/'/g, '"'));
-  const want = ['goal', 'today', 'map', 'todo', 'cat', 'lp', 'quests', 'recent'];
+  const want = ['goal', 'focus', 'cat', 'todo', 'quests', 'lp', 'map'];
   assert.deepStrictEqual(order(house), want);
   assert.deepStrictEqual(order(fs.readFileSync(path.join(src, 'plugin/host.js'), 'utf8')), want, '호스트와 같은 목록');
   const { host, settings } = makeHost();
@@ -1389,7 +1613,7 @@ test('펫 · 하우스 화면: 함께 올라가는 스크립트에 같은 맨 �
   const PET = list('PET');
   const HOUSE = list('HOUSE');
   assert.ok(PET.includes('kit/toyplay5.js'), 'toyplay5');
-  assert.ok(COMMON.includes('kit/i18n-v2.js'), 'i18n-v2');
+  assert.ok(!COMMON.some((f) => /i18n|pixelart/.test(f)), '문구 · 아이콘은 호스트 것을 같이 쓴다 (3.0)');
   assert.ok(COMMON.includes('kit/friends.js'), 'friends.js 가 돌아왔다 (2.2.0)');
   const NAME = /^(?:async\s+)?function\s+([A-Za-z0-9_$]+)|^(?:const|let|var|class)\s+([A-Za-z0-9_$]+)/gm;
   for (const [page, files] of [['pet', [...COMMON, ...PET]], ['house', [...COMMON, ...HOUSE]]]) {
@@ -2012,7 +2236,7 @@ test('features: 동네 친구 · 보물 공방 스위치는 처음부터 켜져 
   }
   // 하우스 탭 버튼
   const build = fs.readFileSync(path.join(__dirname, '..', 'scripts/build.js'), 'utf8');
-  for (const tab of ['friends', 'workshop']) assert.ok(build.includes(`data-tab="${tab}"`), tab);
+  for (const tab of ['friends', 'workshop']) assert.ok(!build.includes(`data-tab="${tab}"`) && /cat: \[[^\]]*\]/.exec(house)[0].includes(`'${tab}'`), tab);
 });
 
 test('workshop: 깜짝 이벤트 → 바닥 보물 → 줍기. 떨군 보물만 받고, 건너뛴 이벤트는 오늘 횟수를 돌려준다', async () => {
@@ -2597,7 +2821,7 @@ test('lp: 섞어 듣기는 한 바퀴에 모든 곡을 한 번씩, 앞 곡은 �
 test('lp: 홈 칸 · 상점 쪽 · 판 그림 · 글이 연결돼 있다', () => {
   const fs = require('fs');
   const house = fs.readFileSync(path.join(src, 'kit/house.js'), 'utf8');
-  assert.ok(house.includes("lp: lpPanel"), '홈 칸');
+  assert.ok(house.includes('lp: lpTile') && house.includes('lp: () => lpPanel()'), '홈 타일 · 시트');
   assert.ok(house.includes("'toy', 'lp'"), '상점 페이지');
   const LpArt = require(path.join(src, 'kit/lp'));
   let drawn = 0;
@@ -2771,7 +2995,7 @@ test('lp: LP 테이블은 장난감 코너 · 우클릭 장난감에서 감상 �
 /* ── vault-pet-mobile: 바닥 위치 · 키보드 ── */
 
 // 옵시디언 화면을 흉내 낸다: 작업 영역(.workspace) 안에 창(.workspace-tabs)들
-function stageEnv({ panes, mobile = false, w = 800, h = 1200, vvH = null, settings = {}, headers = [] }) {
+function stageEnv({ panes, mobile = false, w = 800, h = 1200, vvH = null, settings = {}, headers = [], bars = [] }) {
   const R = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
   const env = { w, h, vvH, editable: true, timers: [], cleared: [] };
   const ws = () => R(0, 0, env.w, env.h); // 창 크기를 바꾸면 작업 영역도 따라 바뀐다
@@ -2782,16 +3006,19 @@ function stageEnv({ panes, mobile = false, w = 800, h = 1200, vvH = null, settin
     querySelector: (sel) => (sel === '.workspace' ? wsEl : sel === '.workspace-split.mod-root' ? root : null),
     body: { classList: { contains: (c) => c === 'is-mobile' && mobile } },
     documentElement: {},
+    querySelectorAll: () => bars.map((bar) => ({ getBoundingClientRect: () => R(...bar) })),
     get activeElement() { return env.editable ? { tagName: 'DIV', isContentEditable: true } : { tagName: 'BODY' }; },
   };
   const win = { get innerWidth() { return env.w; }, get innerHeight() { return env.h; }, visualViewport: null, setTimeout: (fn, ms) => { env.timers.push({ fn, ms }); return env.timers.length; }, clearTimeout: (id) => env.cleared.push(id), setInterval: () => 1, clearInterval() {} };
-  Object.defineProperty(win, 'visualViewport', { get: () => (env.vvH == null ? null : { height: env.vvH }) });
+  Object.defineProperty(win, 'visualViewport', { get: () => (env.vvH == null ? null : { height: env.vvH, offsetTop: 0 }) });
   const base = { floorMode: 'window', floorPct: 50, floorKeyboard: true, ...settings };
   const plugin = { settings: { get: (k) => base[k] } };
   const { PetStage } = require(path.join(src, 'plugin/stage'));
+  if (mobile) fakeObsidian.Platform = { isMobile: true };
   const stage = new PetStage(plugin, { detachPet() {} });
+  delete fakeObsidian.Platform;
   stage.el = { style: {}, remove() {} };
-  return { stage, env, base, run(fn) { const d = globalThis.document, w2 = globalThis.window; globalThis.document = doc; globalThis.window = win; try { return fn(); } finally { globalThis.document = d; globalThis.window = w2; } } };
+  return { stage, env, base, run(fn) { const d = globalThis.document, w2 = globalThis.window, c = globalThis.getComputedStyle; globalThis.document = doc; globalThis.window = win; globalThis.getComputedStyle = () => ({ getPropertyValue: () => '', webkitAppRegion: '' }); try { return fn(); } finally { globalThis.document = d; globalThis.window = w2; globalThis.getComputedStyle = c; } } };
 }
 
 test('stage 바닥: window 는 작업 영역 맨 아래 (기존 동작 그대로)', () => {
@@ -2898,15 +3125,15 @@ function bridgeEnv({ hit = true, settings = {}, rect = { left: 100, top: 200, ri
   const env = { under: canvas };
   doc.elementFromPoint = () => env.under;
   class MouseEvent { constructor(type, o) { this.type = type; Object.assign(this, o); } }
-  const W = { MouseEvent, document: doc, __kcHit: (x, y) => { env.lastHit = [x, y]; return typeof hit === 'function' ? hit(x, y) : hit; } };
+  const W = { MouseEvent, document: doc, __kcHit: (x, y) => { env.lastHit = env.lastHit || [x, y]; return (typeof hit === 'function' ? hit(x, y) : hit) ? { x, y } : null; } };
   const timers = [];
   const win = { setTimeout: (fn) => { timers.push(fn); return timers.length; }, clearTimeout: (id) => { timers[id - 1] = null; }, navigator: {} };
   const base = { touchBridge: true, ...settings };
-  const stage = { plugin: { settings: { get: (k) => base[k] } }, frame: { win: W }, hidden: false, mouse: null, rect: () => rect };
+  const stage = { plugin: { settings: { get: (k) => base[k] } }, frame: { win: W }, hidden: false, mouse: null, rect: () => rect, leave() {} };
   const { TouchBridge } = require(path.join(src, 'plugin/touch'));
   const b = new TouchBridge(stage);
   const T = (x, y, id = 1) => ({ identifier: id, clientX: x, clientY: y, screenX: x + 5, screenY: y + 7 });
-  const ev = (...ts) => ({ touches: ts, changedTouches: ts, cancelable: true, prevented: false, stopped: false, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } });
+  const ev = (...ts) => ({ touches: ts, changedTouches: ts, cancelable: true, prevented: false, stopped: false, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; }, stopImmediatePropagation() { this.stopped = true; } });
   return {
     b, log, env, stage, bubble, canvas, ev, T,
     run(fn) { const old = globalThis.window; globalThis.window = win; try { return fn(); } finally { globalThis.window = old; } },
@@ -2915,17 +3142,13 @@ function bridgeEnv({ hit = true, settings = {}, rect = { left: 100, top: 200, ri
 }
 const types = (log) => log.map((l) => l.type).join(',');
 
-test('touch 다리: 고양이가 아닌 곳은 건드리지 않는다 · 끄면 · 손가락 둘이면 · 무대 밖이면', () => {
+test('touch 다리: 고양이가 아닌 곳은 건드리지 않는다 · 손가락 둘이면 · 무대 밖이면', () => {
   const miss = bridgeEnv({ hit: false });
   const e = miss.ev(miss.T(300, 400));
   miss.run(() => miss.b.start(e));
   assert.ok(!e.prevented && !e.stopped, '노트 스크롤 · 글쓰기는 그대로');
   assert.strictEqual(miss.log.length, 0);
   assert.strictEqual(miss.b.tp, null);
-  const off = bridgeEnv({ settings: { touchBridge: false } });
-  const e2 = off.ev(off.T(300, 400));
-  off.run(() => off.b.start(e2));
-  assert.ok(!e2.prevented && off.log.length === 0);
   const two = bridgeEnv();
   const e3 = two.ev(two.T(300, 400, 1), two.T(350, 420, 2));
   two.run(() => two.b.start(e3));
@@ -2998,9 +3221,10 @@ test('touch 다리: 길게 누르기 = contextmenu (메뉴), 놓을 때 쓰다�
   t.run(() => t.b.move(t.ev(t.T(380, 400))));
   assert.strictEqual(types(t.log), 'mousemove,mousedown,contextmenu', '메뉴가 뜬 뒤에는 끌기로 번지지 않는다');
   t.run(() => t.b.end(t.ev(t.T(380, 400)), false));
-  const up = t.log[t.log.length - 1];
+  const [up, clear] = t.log.slice(-2);
   assert.strictEqual(up.type, 'mouseup');
   assert.strictEqual(up.button, 2);
+  assert.strictEqual(clear.type, 'mousemove', '누름 상태를 비운다');
   assert.ok(!types(t.log).includes('click'));
   const d = bridgeEnv();
   d.run(() => d.b.start(d.ev(d.T(300, 400))));
@@ -3019,42 +3243,29 @@ test('touch 다리: 말풍선 같은 요소는 그 요소가 받고, 터치가 �
   const c = bridgeEnv();
   c.run(() => c.b.start(c.ev(c.T(300, 400))));
   c.run(() => c.b.end(c.ev(c.T(300, 400)), true));
-  assert.strictEqual(types(c.log), 'mousemove,mousedown,mouseup', 'touchcancel 은 click 없이 놓기만');
+  assert.strictEqual(types(c.log), 'mousemove,mousedown,mouseup,mousemove', 'touchcancel 은 click 없이 놓기만');
   const o = bridgeEnv();
   o.run(() => o.b.start(o.ev(o.T(300, 400, 1))));
   o.run(() => o.b.end(o.ev(o.T(500, 500, 2)), false));
   assert.ok(o.b.tp, '내 손가락이 아니다');
   o.run(() => o.b.reset());
   assert.strictEqual(o.b.tp, null);
-  assert.strictEqual(o.log[o.log.length - 1].type, 'mouseup', '무대를 닫을 때 누르던 것을 놓는다');
+  assert.ok(o.log.some((l) => l.type === 'mouseup'), '무대를 닫을 때 누르던 것을 놓는다');
 });
 
-test('stage 터치: 모바일에서 다리가 켜져 있으면 펫 창은 늘 클릭 통과 (터치가 다리를 거치게)', () => {
-  const mk = (mobile, bridge) => {
-    const e = stageEnv({ panes: [], mobile, settings: { touchBridge: bridge } });
+test('stage 터치: 모바일에서는 펫 창이 늘 클릭 통과 (터치가 다리를 거치게), 데스크톱은 그대로', () => {
+  const mk = (mobile) => {
+    const e = stageEnv({ panes: [], mobile });
     e.stage.frame = { iframe: { style: {} }, win: {} };
-    return e;
+    e.run(() => e.stage.setInteractive(true));
+    return e.stage.frame.iframe.style.pointerEvents;
   };
-  const a = mk(true, true);
-  a.run(() => a.stage.setInteractive(true));
-  assert.strictEqual(a.stage.frame.iframe.style.pointerEvents, 'none');
-  assert.strictEqual(a.stage.interactive, false);
-  const b = mk(true, false);
-  b.run(() => b.stage.setInteractive(true));
-  assert.strictEqual(b.stage.frame.iframe.style.pointerEvents, 'auto', '다리를 끄면 예전 방식');
-  const c = mk(false, true);
-  c.run(() => c.stage.setInteractive(true));
-  assert.strictEqual(c.stage.frame.iframe.style.pointerEvents, 'auto', '데스크톱은 그대로');
+  assert.strictEqual(mk(true), 'none');
+  assert.strictEqual(mk(false), 'auto');
 });
 
-test('설정 · 글: touchBridge 는 true/false 만, 진행 중 안내와 토글 글이 네 언어에 있다', async () => {
-  const { host } = await makeHost();
-  assert.strictEqual(host.settings.get('touchBridge'), true);
-  host.setSettings({ touchBridge: false });
-  assert.strictEqual(host.settings.get('touchBridge'), false);
-  host.setSettings({ touchBridge: 'no' });
-  assert.strictEqual(host.settings.get('touchBridge'), false, '켜고 끄는 건 true/false 만');
-  for (const lang of ['ko', 'en', 'zh', 'ru']) for (const k of ['obs.touchBridge', 'obs.touchBridgeDesc', 'obs.wipNotice']) assert.ok(I18N.UI[lang][k], lang + ' ' + k);
+test('글: 진행 중 안내가 네 언어에 있고, 다리가 묻는 함수가 펫 코드에 있다', () => {
+  for (const lang of ['ko', 'en', 'zh', 'ru']) assert.ok(I18N.UI[lang]['obs.wipNotice'], lang);
   assert.ok(/unreliable/i.test(I18N.UI.en['obs.wipNotice']));
   const pet = require('fs').readFileSync(path.join(src, 'kit/pet.js'), 'utf8');
   assert.ok(pet.includes('window.__kcHit'), '다리가 묻는 함수가 펫 코드에 있다');
@@ -3315,7 +3526,7 @@ test('touch 다리: 놓친 touchend 로 터치가 남아 있어도 새 터치를
   const e = t.ev(t.T(320, 420, 5));
   t.run(() => t.b.start(e));
   assert.ok(e.prevented, '새 터치를 받는다');
-  assert.strictEqual(types(t.log), 'mouseup,mousemove,mousedown', '옛 것은 놓고 새로 시작');
+  assert.strictEqual(types(t.log), 'mouseup,mousemove,mousemove,mousedown', '옛 것은 놓고 새로 시작');
   assert.strictEqual(t.b.tp.id, 5);
   // 손가락이 둘 눌려 있으면(진짜로 누르는 중) 새 터치는 지나간다
   const m = bridgeEnv();
@@ -3327,17 +3538,19 @@ test('touch 다리: 놓친 touchend 로 터치가 남아 있어도 새 터치를
   assert.strictEqual(m.b.tp.id, 1);
 });
 
-test('touch 다리: 다른 문서(옵시디언 ↔ 하우스 iframe)가 보낸 같은 번호의 움직임은 내 터치가 아니다', () => {
-  const t = bridgeEnv();
-  const docA = {};
-  const docB = {};
-  const withDoc = (e, doc) => Object.assign(e, { target: { ownerDocument: doc } });
-  t.run(() => t.b.start(withDoc(t.ev(t.T(300, 400, 0)), docA)));
-  t.log.length = 0;
-  t.run(() => t.b.move(withDoc(t.ev(t.T(400, 500, 0)), docB)));
-  assert.strictEqual(t.log.length, 0, '다른 문서의 사건은 무시');
-  t.run(() => t.b.move(withDoc(t.ev(t.T(400, 500, 0)), docA)));
-  assert.strictEqual(types(t.log), 'mousemove');
+test('바닥 + 모바일 막대: topPane 은 막대와 상관없이 위 창 아래, 키보드 고정을 끄면 도구 막대 위로 따라 올라온다', () => {
+  const panes = [[0, 0, 800, 600], [0, 600, 800, 600]];
+  const top = stageEnv({ panes, mobile: true, bars: [[0, 1100, 800, 48]], settings: { floorMode: 'topPane' } });
+  top.run(() => top.stage.fit());
+  assert.strictEqual(top.stage.el.style.height, '600px');
+  const low = stageEnv({ panes, mobile: true, bars: [[0, 1100, 800, 48]] });
+  low.run(() => low.stage.fit());
+  assert.strictEqual(low.stage.el.style.height, '1100px', 'window: 막대 위 (원작과 같게)');
+  const ride = stageEnv({ panes: [], mobile: true, settings: { floorKeyboard: false } });
+  ride.run(() => ride.stage.fit());
+  ride.env.vvH = 700;
+  ride.run(() => ride.stage.fit());
+  assert.strictEqual(ride.stage.el.style.height, '700px');
 });
 
 test('stage.rect(): 실제로 적용된 무대 자리를 돌려준다 (레이아웃이 바뀌어도 맞추기 전에는 그대로)', () => {
@@ -3404,9 +3617,6 @@ test('stage 윗변: 터치 기기에서는 맨 위 탭 바와 노트 머리줄 �
   const desktop = stageEnv({ panes: [], mobile: false });
   desktop.run(() => desktop.stage.fit());
   assert.strictEqual(desktop.stage.dragInset, 0, '데스크톱은 예전 그대로');
-  const off = stageEnv({ panes: [], mobile: true, headers: [], settings: { touchBridge: false } });
-  off.run(() => off.stage.fit());
-  assert.strictEqual(off.stage.dragInset, 0);
 });
 
 test('host: 열린 옵시디언 메뉴를 기억해 closeMenu 로 닫고, resetUi 는 메뉴 · 터치 · 무대 · 고양이를 한 번에 푼다', () => {
@@ -3435,7 +3645,7 @@ test('host: 열린 옵시디언 메뉴를 기억해 closeMenu 로 닫고, resetU
 test('2.11.5 연결: 하우스 창에 터치 다리 · 메뉴 닫기, 명령 둘, 초기화가 친구 카드도 닫고, 오래 뜬 고양이는 다시 끌 수 있다', () => {
   const fs = require('fs');
   const main = fs.readFileSync(path.join(src, 'plugin/main.js'), 'utf8');
-  assert.ok(main.includes("st.touch.start(e, this.frame && this.frame.iframe)"), '하우스 iframe 에 다리');
+  assert.ok(main.includes("listenTouch(fw, () => this.plugin.stage && this.plugin.stage.touch, this.frame.iframe)"), '하우스 iframe 에 다리');
   assert.ok(/fw\.addEventListener\('mousedown', \(\) => this\.plugin\.host\.closeMenu\(\)/.test(main));
   assert.ok(main.includes("cmd('fix-stuck'") && main.includes("cmd('layout-debug'"));
   const pet = fs.readFileSync(path.join(src, 'kit/pet.js'), 'utf8');
@@ -3444,6 +3654,128 @@ test('2.11.5 연결: 하우스 창에 터치 다리 · 메뉴 닫기, 명령 둘
   assert.ok(/noDrag: !!toy \|\| \(catLift > 0 && !\(airSince && performance\.now\(\) - airSince > 1200\)\)/.test(pet), '1.2초 넘게 떠 있으면 잡아 끌 수 있다');
   assert.ok(pet.includes('window.__kcState'));
   for (const lang of ['ko', 'en', 'zh', 'ru']) for (const k of ['obs.cmd.fixStuck', 'obs.fixStuckDone', 'obs.cmd.layoutDebug', 'wn.fix2115.t', 'wn.fix2115.d']) assert.ok(I18N.UI[lang][k], lang + ' ' + k);
+});
+
+test('notice: 3.0.0 안내 두 쪽의 글이 네 말 모두 있고, 가리키는 코스튬이 상점에 있다', () => {
+  const shop = require(path.join(src, 'core/shop'));
+  const house = require('fs').readFileSync(path.join(src, 'kit/house.js'), 'utf8');
+  const used = [...house.matchAll(/t\('(upd\.[a-zA-Z]+)'/g)].map((m) => m[1]);
+  assert.ok(used.length >= 12, used.join());
+  const pics = (name) => [...house.match(new RegExp('const ' + name + ' = (.+);'))[1].matchAll(/\['(\w+)', '\w+'\]/g)].map((m) => m[1]);
+  const xmas = pics('XMAS_PICS');
+  assert.strictEqual(xmas.length, 9);
+  for (const k of xmas) assert.ok(shop.find(k).price > 0, k);
+  for (const k of pics('STAR_PICS')) assert.ok(shop.find(k).stars > 0, k);
+  for (const lang of I18N.LANGS) for (const k of [...used, 'shop.xmas', ...xmas.map((x) => 'upd.x.' + x)]) assert.ok(I18N.UI[lang][k], `${lang} ${k}`);
+  assert.strictEqual(I18N.NEWS.filter((g) => g.notice).length, 1);
+});
+
+test('support: 후원자 코드로 별 코스튬 모두 + 코인, 평생 한 번 (3.0)', async () => {
+  const S = require(path.join(src, 'core/support'));
+  const shop = require(path.join(src, 'core/shop'));
+  const { mergeData } = require(path.join(src, 'plugin/sync'));
+  assert.strictEqual(S.SUPPORT_LIVE, true, '3.0.0 에서 켰다 (README 의 Supporting Vault Pet 고지와 짝)');
+  assert.ok(S.HASHES.every((h) => /^[0-9a-f]{64}$/.test(h)), '코드 원문이 아니라 지문만');
+  assert.ok(S.PLACES.every((p) => p.url.startsWith('https://')));
+  const hashes = [await S.hashOf('TESTCODE1234')];
+  assert.ok(await S.codeOk(' test-code 1234 ', hashes), '소문자 · 빈칸 · 줄표');
+  assert.ok(!(await S.codeOk('', [await S.hashOf('')])), '빈 코드는 안 된다');
+
+  const { host } = makeHost();
+  assert.strictEqual(host.supportInfo(false), null, '끄면 칸이 없다');
+  const opened = [];
+  host.plugin.openSupport = (url) => opened.push(url);
+  assert.strictEqual(await host.onInvoke('support:open', null, 'github'), false, '승인 전인 곳은 안 연다');
+  assert.strictEqual(await host.onInvoke('support:open', null, 'bmc'), true);
+  assert.deepStrictEqual(opened, ['https://buymeacoffee.com/elliottpark']);
+  const info = host.housePayload().support;
+  assert.deepStrictEqual([info.at, info.usd, info.coins, info.count, info.places.map((p) => p.key).join()], [0, 3, 5000, 56, 'bmc']);
+  assert.strictEqual((await host.onInvoke('support:redeem', null, 'nope')).reason, 'wrong');
+  assert.strictEqual((await host.onInvoke('support:redeem', null, ' - ')).reason, 'empty');
+  assert.ok(!host.state.get('supporterAt'));
+
+  // 별로 하나 직접 열어 둔 사람
+  host.growth = { ...host.growth, stars: 6, maxed: true };
+  const mine = shop.ACCESSORIES.find((x) => x.stars === 1).key;
+  assert.ok(host.shop.buy(mine).ok);
+  const base = JSON.parse(JSON.stringify({ version: 1, settings: {}, state: host.state.data, usage: {} }));
+  const before = host.shop.wallet().balance;
+  const kinds = host.shop.ownedCounts().acc;
+  const r = await host.redeemSupport('testcode-1234', hashes);
+  assert.ok(r.ok);
+  assert.strictEqual(r.opened, 55);
+  assert.strictEqual(host.shop.wallet().balance - before, 5000);
+  const star = r.payload.shop.star;
+  assert.ok(star.filter((x) => x.kind === 'acc').every((x) => x.owned), '별 코스튬은 모두');
+  assert.ok(star.filter((x) => x.kind === 'fur').every((x) => !x.owned), '별 털색은 그대로 별로');
+  assert.deepStrictEqual(star.filter((x) => x.byStar).map((x) => x.key), [mine], '직접 모은 것 표시');
+  assert.strictEqual(host.shop.ownedCounts().acc, kinds, '코스튬 개수 업적에는 안 들어간다');
+  assert.strictEqual(host.shop.starWallet().spent, 1, '별은 안 쓴다');
+  assert.ok(host.supportInfo(false).at > 0, '이미 후원자면 꺼도 감사 줄이 보인다');
+  assert.strictEqual((await host.redeemSupport('testcode-1234', hashes)).reason, 'already');
+  assert.strictEqual(host.shop.wallet().balance - before, 5000, '두 번 넣어도 한 번');
+
+  // 두 기기에서 따로 넣어도 코인은 한 번
+  const a = JSON.parse(JSON.stringify({ version: 1, settings: {}, state: host.state.data, usage: {} }));
+  const b = JSON.parse(JSON.stringify(a));
+  b.state.supporterAt += 1000;
+  for (const root of [base, null]) {
+    const m = mergeData(root, a, b).state;
+    assert.strictEqual(m.supportCoins, 5000);
+    assert.strictEqual(m.supporterAt, a.state.supporterAt);
+    assert.strictEqual(new Set(m.items).size, m.items.length);
+  }
+  assert.strictEqual(host.supportInfo().ask, null, '후원자에게는 권하지 않는다');
+  const keys = Object.keys(I18N.UI.ko).filter((k) => k.startsWith('sup.'));
+  assert.ok(keys.length > 15);
+  for (const lang of I18N.LANGS) for (const k of keys) assert.ok(I18N.UI[lang][k], lang + ' ' + k);
+});
+
+test('support: 권하는 한 줄은 7일 연속 목표 · 10레벨 단위에만, 평생 한 번', async () => {
+  const { mergeData } = require(path.join(src, 'plugin/sync'));
+  const dayOf = require(path.join(src, 'core/usage')).dayOf;
+  const ago = (n) => { const d = new Date(); d.setDate(d.getDate() - n); return dayOf(d); };
+  const run = (days) => {
+    const m = makeHost({ settings: { goal: { on: true, unit: 'chars', target: 100 } }, state: { goalLog: Object.fromEntries(Array.from({ length: days }, (_, i) => [ago(i + 1), 100])) } });
+    m.usage.observe('일기/a.md', measure('가'.repeat(150)), new Date(), { cap: 3000 });
+    m.host.recomputeGrowth();
+    return m;
+  };
+  assert.strictEqual(run(5).host.supportInfo().ask, null, '6일째는 아니다');
+  const m = run(6);
+  assert.deepStrictEqual(m.host.supportInfo().ask, { why: 'streak', n: 7 });
+  assert.ok(!m.sent.some(([ch, x]) => ch === 'pet:bubble' && /커피|coffee/i.test(x.text)), '말풍선으로는 권하지 않는다');
+  // 날이 바뀌면 버린다
+  m.state.set({ supportAsk: { ...m.state.get('supportAsk'), day: ago(1) } });
+  assert.strictEqual(m.host.supportInfo().ask, null);
+  // 레벨: 10 단위를 넘을 때만
+  const level = (from) => {
+    const h = makeHost().host;
+    h.gamify.grant(20000, { k: 'bonus.test', v: {} });
+    h.recomputeGrowth();
+    const lv = h.growth.level;
+    h.state.set({ lastLevel: lv - from, supportAsk: null });
+    h.recomputeGrowth();
+    return [lv, h.supportInfo().ask];
+  };
+  const [lv] = level(0);
+  assert.strictEqual(level(0)[1], null, '레벨이 그대로면 없다');
+  assert.deepStrictEqual(level((lv % 10) + 1)[1], { why: 'level', n: lv });
+  assert.ok(lv >= 10, '시험이 10레벨 위에서 돈다');
+  if (lv % 10) assert.strictEqual(level(1)[1], null, '10 단위를 안 넘으면 없다');
+  // 한 번 띄우면 끝. 다른 기기에서도
+  const h = run(6).host;
+  const other = JSON.parse(JSON.stringify({ version: 1, settings: {}, state: h.state.data, usage: {} }));
+  const p = await h.onInvoke('support:asked');
+  assert.strictEqual(p.support.ask, null);
+  h.supportMoment('level', 20);
+  assert.strictEqual(h.supportInfo().ask, null);
+  const mine = JSON.parse(JSON.stringify({ version: 1, settings: {}, state: h.state.data, usage: {} }));
+  assert.strictEqual(mergeData(other, other, mine).state.supportAsked, true);
+  // 끄면 적지도 않는다
+  const off = makeHost().host;
+  off.supportMoment('level', 20, false);
+  assert.ok(!off.state.get('supportAsk'));
 });
 
 (async () => {

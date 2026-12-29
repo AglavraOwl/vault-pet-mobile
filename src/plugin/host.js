@@ -4,6 +4,7 @@
 // 2.0.0: 동네 친구 · 보물 공방 · 그날의 기분 · 먹고 싶은 것 · 오늘의 소식을 없앴다. 홈의 할 일 · 노트 지도 · 쉬는 시간을 더했다
 // 2.2.0: 동네 친구 · 보물 공방(깜짝 이벤트 · 보물 · 교환소)이 돌아왔다 (이슈 #9). 설정 friendsOn · workshopOn 으로 끈다 (syncFeatures)
 const { Menu, Notice, setIcon } = require('obsidian');
+const { isMobile, CURSOR_TOYS } = require('./mobile');
 const { computeGrowth, xpOf, levelOf, FURS, EAR_SHAPES, TAIL_SHAPES, STAGES, foldStage, CHARS_PER_XP, XP_PER_LINK, XP_PER_NOTE, XP_PER_SESSION, XP_PER_TASK } = require('../core/growth');
 const { Goals, cleanGoal, GOAL_COINS, GOAL_XP, FOCUS_LENGTHS, BREAK_LENGTHS, CYCLE_ROUNDS } = require('../core/goals');
 const { Brain } = require('../core/brain');
@@ -26,6 +27,7 @@ const { DEFAULT_SETTINGS } = require('./store');
 const { KitFrame } = require('./frame');
 const { LpPlayer } = require('./lp');
 const LPCORE = require('../core/lp');
+const support = require('../core/support');
 
 const MIN = 60_000;
 const WORK_TIERS = [
@@ -93,7 +95,7 @@ const LOOT_KEEP = 20;
 // 잠깐 하는 상황(다 썼을 때 · 레벨 업 · 쓰다듬기 …)은 끄면 아무 모션도 안 한다
 const MOOD_SLOTS = new Set(['work', 'workLong', 'workHour', 'waiting', 'sleep']);
 // 홈 칸 (kit/house.js 의 HOME_SECTIONS 와 같다. 설정 homeLayout 을 거를 때 쓴다)
-const HOME_SECTIONS = ['goal', 'today', 'map', 'todo', 'cat', 'lp', 'quests', 'recent'];
+const HOME_SECTIONS = ['goal', 'focus', 'cat', 'todo', 'quests', 'lp', 'map'];
 const LP_LISTEN_MS = 40_000; // LP 테이블 놀이 길이 (kit/lpmotion.js 의 LISTEN_LEN 과 같게)
 const RECORD_KEYS = new Set(['whackcat', 'rps', 'rpsStreak', 'trampoline', 'jumprope', 'quilt', 'shellgame', 'volley', 'simon']); // 줄넘기 · 4차 장난감 넷
 // 처음 설치한 날 이만큼은 밥 · 배고픔 알림을 쉰다 (만나자마자 '밥 줘' 부터 하지 않게)
@@ -356,10 +358,8 @@ class KitHost {
 
   showPet() {
     clearTimeout(this.hideTimer);
-    if (!this.settings.get('showPet')) {
-      this.settings.set({ showPet: true });
-      this.plugin.mountStage();
-    }
+    if (!this.settings.get('showPet')) this.settings.set({ showPet: true });
+    this.plugin.mountStage(); // 설정 화면에서 켜면 값은 이미 켜져 있고 무대만 없다. 있으면 아무 일도 안 한다
     if (this.stage) this.stage.setHidden(false);
     this.plugin.updateStatus();
   }
@@ -520,7 +520,7 @@ class KitHost {
       const list = FOODS.filter((x) => x.group === group && pantry[x.key] > 0).map(foodItem);
       return list.length ? { title: T.t(label), icon: ic, submenu: list } : { title: T.t(empty), icon: ic, click: () => this.openHouse('shop') };
     };
-    const myToys = TOYS.filter((x) => this.shop.owned(x.key)).map((x) => ({ title: `${T.t('item.' + x.key)}   —   ${T.t('toyHow.' + x.key)}`, icon: x.key, click: () => this.startPlay(x.key) }));
+    const myToys = TOYS.filter((x) => this.shop.owned(x.key) && this.toyWorks(x.key)).map((x) => ({ title: `${T.t('item.' + x.key)}   —   ${T.t('toyHow.' + x.key)}`, icon: x.key, click: () => this.startPlay(x.key) }));
     // LP 테이블 (2.10.0): 고양이가 헤드폰을 끼고 식빵 자세로 감상한다. 음악은 틀지 않는다 (홈에서 따로)
     if (this.shop.owned(LPCORE.PLAYER_KEY)) {
       myToys.push(
@@ -569,9 +569,15 @@ class KitHost {
 
   // ---------- 장난감 놀이 ----------
 
+  // 커서로 쓰는 장난감은 휴대폰에서 못 꺼낸다 (plugin/mobile.js)
+  toyWorks(key) {
+    return !(isMobile() && CURSOR_TOYS.has(key));
+  }
+
   startPlay(toy) {
     if (this.playing) return this.stopPlay();
     if (!this.shop.owned(toy)) return this.openHouse('shop');
+    if (!this.toyWorks(toy)) return void new Notice(this.T.t('obs.toyDesktop', { item: this.T.t('item.' + toy) }));
     if (!this.pet) this.showPet();
     // 배고파도 논다 (데스크톱판 0.4.0: 배부름은 벌이 아니라 덤. 놀면 배가 조금씩 꺼진다)
     this.gauge.tick();
@@ -1047,6 +1053,7 @@ class KitHost {
       bubbles: s.get('bubblesEnabled'),
       sound: s.get('soundEnabled'),
       lowPower: !!s.get('lowPower'),
+      mobile: isMobile(),
       language: s.get('language'),
       personality: s.get('personality'),
       moodMotions: this.moodMotions(),
@@ -1106,6 +1113,7 @@ class KitHost {
     this.shop.give({ coins: GOAL_COINS });
     gamify.count('goal');
     gamify.best('goalStreak', r.streak);
+    if (r.streak >= support.ASK_STREAK) this.supportMoment('streak', r.streak);
     this.act('levelup');
     this.sound('levelup');
     const v = { n: r.target.toLocaleString(), coins: GOAL_COINS, d: r.streak };
@@ -1247,6 +1255,8 @@ class KitHost {
 
     const lastLevel = state.get('lastLevel');
     const lastStage = state.get('lastStage');
+    const tens = (lv) => Math.floor(lv / support.ASK_LEVEL_STEP);
+    if (lastLevel != null && !silent && tens(g.level) > tens(lastLevel)) this.supportMoment('level', g.level);
     if (lastLevel != null) {
       const name = settings.get('petName');
       if (g.stageIndex > lastStage) {
@@ -1376,6 +1386,7 @@ class KitHost {
       // 2.5.0: 업데이트한 기존 사용자에게 GitHub 별 안내 창을 딱 한 번 ('새로 생긴 것' 창을 닫은 뒤. 보상 없음)
       starAsk: !!state.get('starPending') && !state.get('starAsked'),
       whatsNew: state.get('whatsNew') || null, // 업데이트 뒤 아직 안 본 '새로 생긴 것' (버전 문자열)
+      support: this.supportInfo(), // 후원 보상 (3.0). 공개 릴리스에서 꺼져 있으면 null
       vault: this.vaultStats(),
       // 동네 친구 · 보물 공방 (2.2.0 에 돌아왔다). 꺼도 가진 것은 그대로라 늘 보내고, 탭을 숨기는 건 하우스가 설정을 보고 한다
       treasures: this.treasures.summary(),
@@ -1744,6 +1755,22 @@ class KitHost {
     if (counted) this.growthSoon();
   }
 
+  // 작은 카드에 보일 것: 오늘 목표 · 집중 · 배부름
+  petCard() {
+    if (this.loading || !this.growth) return null;
+    const p = this.goals.progress();
+    const f = this.goals.focusInfo();
+    const pantry = this.state.get('pantry') || {};
+    return {
+      name: this.settings.get('petName'),
+      lv: this.growth.level,
+      goal: { on: p.on, value: p.value, target: p.target, unit: p.unit, done: p.done, pct: p.pct },
+      focus: { on: f.on, end: f.end, min: this.goals.focusLength() },
+      food: this.gauge.get().food,
+      meals: FOODS.reduce((n, x) => n + (x.group === 'meal' ? pantry[x.key] || 0 : 0), 0),
+    };
+  }
+
   // ---------- IPC: 답을 돌려주는 것 (ipcMain.handle) ----------
 
   async onInvoke(ch, frame, ...a) {
@@ -1751,6 +1778,16 @@ class KitHost {
     // 끈 기능의 통로는 거절한다 (2.2.0). 하우스는 탭을 숨기지만, 열려 있던 창 · 다른 기기에서 늦게 올 수 있다
     const off = (extra) => ({ ok: false, reason: 'off', ...extra });
     switch (ch) {
+      case 'pet:card':
+        return this.petCard();
+      case 'pet:card-do': {
+        if (a[0] === 'focusStart') this.focusStart(this.goals.focusLength());
+        else if (a[0] === 'focusStop') this.focusStop();
+        else if (a[0] === 'house') this.openHouse('home');
+        else if (a[0] === 'feed' && !this.feed().ok) this.openHouse('shop');
+        this.pushHouse();
+        return this.petCard();
+      }
       case 'house:get':
         return this.housePayload();
       case 'house:set':
@@ -1991,6 +2028,19 @@ class KitHost {
       case 'app:star':
         this.plugin.openStar();
         return true;
+      // 후원 보상 (3.0): 단추를 누를 때만 브라우저로 후원 페이지를 연다
+      case 'support:open': {
+        const p = support.PLACES.find((x) => x.key === a[0] && x.ready);
+        if (!p || !support.SUPPORT_LIVE) return false;
+        this.plugin.openSupport(p.url);
+        return true;
+      }
+      case 'support:redeem':
+        return this.redeemSupport(a[0]);
+      // 홈에 후원 권하는 줄을 띄웠다 (다시는 띄우지 않는다)
+      case 'support:asked':
+        state.set({ supportAsked: true, supportAsk: null });
+        return this.housePayload();
       case 'app:costume-idea':
         this.plugin.openCostumeIdea();
         return true;
@@ -2000,6 +2050,46 @@ class KitHost {
         return this.housePayload();
     }
     return null;
+  }
+
+  // 하우스가 그릴 후원 칸 정보. 공개 전이면 이미 후원자인 사람에게만 보인다
+  supportInfo(live = support.SUPPORT_LIVE) {
+    const at = this.state.get('supporterAt') || 0;
+    if (!live && !at) return null;
+    return {
+      at,
+      usd: support.SUPPORT_USD,
+      coins: at ? this.state.get('supportCoins') || 0 : support.SUPPORT_COINS,
+      count: ACCESSORIES.filter((x) => x.stars).length,
+      places: support.PLACES.filter((p) => p.ready).map(({ key, name }) => ({ key, name })),
+      ask: at ? null : this.supportAskNow(),
+    };
+  }
+
+  // 기분 좋은 순간을 적어 둔다. 말풍선이나 알림은 없고, 그날 집을 열면 홈 맨 위에 한 줄로만 보인다.
+  // 못 보고 날이 바뀌면 버리고 다음 순간을 기다린다
+  supportMoment(why, n, live = support.SUPPORT_LIVE) {
+    if (!live || this.state.get('supporterAt') || this.state.get('supportAsked')) return;
+    this.state.set({ supportAsk: { why, n, day: dayOf(new Date()) } });
+  }
+
+  supportAskNow() {
+    const a = this.state.get('supportAsk');
+    if (!a || this.state.get('supportAsked') || a.day !== dayOf(new Date())) return null;
+    return { why: a.why, n: a.n };
+  }
+
+  // 후원자 코드 확인 → 별 코스튬 모두 + 코인 (한 번만)
+  async redeemSupport(input, hashes) {
+    const no = (reason) => ({ payload: this.housePayload(), ok: false, reason });
+    if (this.state.get('supporterAt')) return no('already');
+    if (!support.cleanCode(input)) return no('empty');
+    if (!(await support.codeOk(input, hashes))) return no('wrong');
+    const r = this.shop.openSupport(support.SUPPORT_COINS);
+    if (!r) return no('already');
+    this.sound('achieve');
+    this.send('pet:action', 'happy');
+    return { payload: this.housePayload(), ok: true, ...r };
   }
 
   // 할 일 하나 조작 (todo:add · edit · toggle · remove · move · clear). 끝냈으면 고양이가 폴짝

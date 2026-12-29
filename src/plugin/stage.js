@@ -5,12 +5,13 @@
 // 여기서는 iframe 을 pointer-events: none 으로 두고, 옵시디언 쪽에서 받은 mousemove 를 iframe 안으로 흘려 넣는다.
 // 고양이·말풍선·장난감 위에 올라가면 펫 창이 hover(true) 를 보내고, 그때만 iframe 이 마우스를 받는다.
 const { KitFrame } = require('./frame');
-const { TouchBridge } = require('./touch');
+const { TouchBridge, listenTouch } = require('./touch');
+const { isMobile, isPhone } = require('./mobile');
 
 // 고양이가 걸을 가로 폭이 이보다 좁아지면 (사이드바를 아주 넓힌 때) 예전처럼 작업 영역 전체를 쓴다
 const MIN_LANE = 240;
 
-// 글자 칸에 포커스가 있을 때 보이는 아래쪽이 기준보다 이만큼 넘게 올라가면 소프트 키보드로 본다. 포커스가 있을 때만 보므로 작아도 안전하다 (한 걸음씩 올라오는 키보드의 첫 걸음도 잡는다)
+// vault-pet-mobile: 글자 칸에 포커스가 있을 때 보이는 아래쪽이 기준보다 이만큼 넘게 올라가면 소프트 키보드로 본다. 포커스가 있을 때만 보므로 작아도 안전하다
 const KBD_MIN_PX = 48;
 
 class PetStage {
@@ -22,13 +23,15 @@ class PetStage {
     this.hidden = false;
     this.interactive = false;
     this.mouse = null; // 마지막 마우스 자리 (옵시디언 창 좌표)
-    this.touch = new TouchBridge(this); // vault-pet-mobile: 터치 · 펜 → 마우스 사건 (plugin/touch.js)
+    this.safeBottom = 0; // 모바일: 홈 표시줄 높이
     this.lastRect = null; // vault-pet-mobile: 마지막으로 적용한 무대 자리 (키보드가 올라와 있는 동안 이 자리를 지킨다)
     this.stable = null; // 키보드가 없을 때의 화면 크기 { w, h }
     this.kbd = false; // 소프트 키보드가 올라와 있다
     this.timers = new Set(); // later() 가 건 타이머 (무대를 닫을 때 치운다)
     this.dragInset = 0; // 무대 윗변을 내릴 만큼 (맨 위 탭 바 높이, measureDragInset)
     this.cleanup = [];
+    this.mobile = isMobile();
+    this.touch = this.mobile ? new TouchBridge(this) : null; // 손가락 → 마우스 (plugin/touch.js)
   }
 
   mount() {
@@ -47,14 +50,10 @@ class PetStage {
       target.addEventListener(type, fn, opts);
       this.cleanup.push(() => target.removeEventListener(type, fn, opts));
     };
+    if (this.mobile) this.mountMobile(on);
     // 옵시디언 위에서 움직인 마우스를 펫 창으로 흘려 넣는다 (펫 창이 마우스를 안 받는 동안만)
     on(doc, 'mousemove', (e) => this.forward(e), { capture: true, passive: true });
     on(doc.documentElement, 'mouseleave', () => this.leave(), { passive: true });
-    // 터치 · 펜: 고양이 위에서 시작한 것만 삼켜서 펫 창에 마우스 사건으로 넘긴다 (끌기 · 길게 누르기 · 더블탭). preventDefault 를 쓰려면 passive: false
-    on(doc, 'touchstart', (e) => this.touch.start(e), { capture: true, passive: false });
-    on(doc, 'touchmove', (e) => this.touch.move(e), { capture: true, passive: false });
-    on(doc, 'touchend', (e) => this.touch.end(e, false), { capture: true, passive: false });
-    on(doc, 'touchcancel', (e) => this.touch.end(e, true), { capture: true, passive: false });
     on(window, 'blur', () => this.leave());
     // 펫 창이 직접 받는 마우스 (고양이 위). 우클릭 메뉴를 띄울 자리를 기억한다
     const fw = frame.win;
@@ -67,6 +66,7 @@ class PetStage {
     fw.addEventListener('contextmenu', own, { capture: true });
     // 데스크톱판 펫 창은 포커스를 안 가져갔다(focusable: false). 고양이를 눌러도 쓰던 노트에서 커서가 빠지지 않게 되돌려 준다
     fw.addEventListener('mousedown', () => {
+      if (this.mobile) return; // 터치는 옮겨 넣은 사건이라 포커스를 안 가져간다. 되돌려 주면 닫은 키보드가 다시 올라온다
       const a = doc.activeElement;
       this.prevFocus = a && a !== doc.body && a !== frame.iframe ? a : null;
     }, { capture: true });
@@ -92,17 +92,6 @@ class PetStage {
       this.cleanup.push(() => ro.disconnect());
     }
     on(window, 'resize', () => this.fitSoon());
-    if (window.visualViewport) on(window.visualViewport, 'resize', () => this.fitSoon());
-    // 소프트 키보드는 글자 칸에 포커스가 가고 빠질 때 올라오고 내려온다. 그 뒤 레이아웃이 자리 잡을 때까지 몇 번 다시 맞춘다
-    on(doc, 'focusin', () => this.fitSoon());
-    on(doc, 'focusout', () => this.fitSoon());
-    // 사건을 놓쳐도 1초 안에는 제자리를 찾는다 (모바일만). 작업 영역은 그대로인데 창들의 높이만 바뀐 경우처럼 관찰자가 못 보는 변화가 있다
-    if (doc.body.classList.contains('is-mobile')) {
-      const wd = window.setInterval(() => {
-        if (!this.hidden) this.fit();
-      }, 1000);
-      this.cleanup.push(() => window.clearInterval(wd));
-    }
     // 탭 바가 생기거나 사라지면 무대 윗변도 다시 잡는다 (작업 영역 크기는 그대로라 위 관찰자로는 모른다)
     const wsp = this.plugin.app && this.plugin.app.workspace;
     if (wsp && wsp.on) {
@@ -111,8 +100,23 @@ class PetStage {
     }
   }
 
+  // 모바일: 터치를 받고, 키보드 · 아래쪽 막대가 여닫힐 때 바닥을 다시 맞춘다
+  mountMobile(on) {
+    this.cleanup.push(listenTouch(window, () => this.touch));
+    // 키보드는 사건 뒤에 한참 움직인다. 바로 한 번, 자리 잡은 뒤에 두 번 더 맞춘다
+    const soon = () => this.fitSoon();
+    if (window.visualViewport) on(window.visualViewport, 'resize', soon);
+    on(document, 'focusin', soon);
+    on(document, 'focusout', soon);
+    // 막대가 스크롤로 숨는 것처럼 아무 사건도 없는 변화는 1초마다 본다
+    const watch = window.setInterval(() => !this.hidden && !document.hidden && this.fit(), 1000);
+    this.cleanup.push(() => {
+      window.clearInterval(watch);
+      this.touch.reset();
+    });
+  }
+
   unmount() {
-    this.touch.reset();
     for (const id of this.timers) window.clearTimeout(id);
     this.timers.clear();
     for (const f of this.cleanup) f();
@@ -132,7 +136,7 @@ class PetStage {
   }
 
   // vault-pet-mobile: 바닥(무대 아랫변)을 설정(floorMode)에 따라 옮긴다.
-  //   window  = 지금까지처럼 작업 영역 맨 아래
+  //   window  = 작업 영역 맨 아래 (모바일은 아래쪽 막대 · 키보드 위)
   //   topPane = 맨 위 줄 창(탭 묶음)의 아랫변. 위아래로 나눈 화면에서 아래 창(글 쓰는 곳)을 안 가린다
   //   custom  = 작업 영역 높이의 floorPct % 자리
   floorBottom(bottom, ws) {
@@ -145,7 +149,7 @@ class PetStage {
       if (pb != null && pb < b) b = pb;
     } else {
       const pct = Number(settings.get('floorPct'));
-      if (Number.isFinite(pct)) b = Math.min(b, ws.top + (bottom - ws.top) * (pct / 100));
+      if (Number.isFinite(pct)) b = Math.min(b, ws.top + (ws.bottom - ws.top) * (pct / 100));
     }
     return Math.max(b, ws.top + this.dragInset + 80); // 고양이가 설 수 있는 최소 높이
   }
@@ -170,13 +174,13 @@ class PetStage {
     return !!(a && (['INPUT', 'TEXTAREA', 'SELECT'].includes(a.tagName) || a.isContentEditable));
   }
 
-  // 소프트 키보드가 올라와 화면이 줄었나 (모바일 옵시디언만). 올라와 있으면 무대 크기를 건드리지 않는다.
-  //  - 글자 칸에 포커스가 있고, 보이는 아래쪽(창 · visualViewport · 작업 영역 아랫변 중 가장 위)이 기준보다 KBD_MIN_PX(48px) 넘게 올라갔을 때만
-  //  - 글자 칸에 포커스가 있는 동안은 기준이 내려가지 않는다. 키보드가 한 걸음씩(사건마다 조금씩) 올라오면 기준이 따라 내려가서 못 알아채던 것을 막는다
+  // 소프트 키보드가 올라와 화면이 줄었나 (모바일만). 올라와 있으면 무대 크기를 건드리지 않는다. 설정을 끄면 고양이는 키보드 · 도구 막대 위로 따라 올라온다.
+  //  - 글자 칸에 포커스가 있고, 보이는 아래쪽(창 · visualViewport · 작업 영역 아랫변 중 가장 위)이 기준보다 KBD_MIN_PX 넘게 올라갔을 때만
+  //  - 글자 칸에 포커스가 있는 동안은 기준이 내려가지 않는다 (키보드가 한 걸음씩 올라와도 알아챈다)
   keyboardHold() {
     this.kbd = false;
     const on = this.plugin.settings && this.plugin.settings.get('floorKeyboard');
-    if (!on || !document.body.classList.contains('is-mobile')) {
+    if (!on || !this.mobile) {
       this.stable = null;
       return false;
     }
@@ -196,6 +200,7 @@ class PetStage {
   }
 
   computeRect() {
+    if (this.mobile) return this.mobileRect();
     const ws = document.querySelector('.workspace');
     if (ws) {
       const r = ws.getBoundingClientRect();
@@ -226,36 +231,72 @@ class PetStage {
     return { left: 0, top: 0, width: window.innerWidth, height: h, right: window.innerWidth, bottom: h };
   }
 
-  // 작업 영역 윗변에 붙은 창 끄는 자리(탭 바)의 높이. 스타일을 읽어야 해서 마우스가 움직일 때마다가 아니라 fit() 때만 잰다.
-  // vault-pet-mobile: 터치 기기에서는 맨 위 탭 바와 노트 머리줄(뒤로 · 앞으로 · 제목 · ⋮)을 덮지 않는다. 친구 카드 · 말풍선이 그 위를 덮으면
-  // 탭 닫기 · 메뉴 버튼이 막혀 버린다. 데스크톱은 예전처럼 창 끄는 자리(app-region: drag)만 비킨다
+  // 모바일: 바닥은 키보드 · 편집 도구 막대 · 아래쪽 내비게이션 막대 중 가장 위에 있는 것의 바로 위다
+  mobileRect() {
+    const ws = document.querySelector('.workspace');
+    const r = ws ? ws.getBoundingClientRect() : null;
+    const box = r && r.width > 50 && r.height > 50 ? r : { left: 0, top: 0, right: window.innerWidth, bottom: window.innerHeight };
+    const vv = window.visualViewport;
+    let bottom = Math.min(box.bottom, vv ? vv.offsetTop + vv.height : Infinity);
+    let bar = false;
+    for (const el of document.querySelectorAll('.mobile-toolbar, .mobile-navbar')) {
+      const b = el.getBoundingClientRect();
+      if (!b.width || !b.height || b.top < box.top + 80 || b.top > window.innerHeight - 8) continue;
+      bar = true;
+      bottom = Math.min(bottom, b.top);
+    }
+    if (!bar) bottom = Math.min(bottom, window.innerHeight - this.safeBottom);
+    bottom = this.floorBottom(bottom, box); // vault-pet-mobile: 바닥 위치 설정
+    let { left, right } = box;
+    // 태블릿은 고정한 사이드바 위를 걷지 않는다. 폰의 사이드바는 화면을 덮는 서랍이라 상관없다
+    const root = isPhone() ? null : document.querySelector('.workspace-split.mod-root');
+    const rr = root ? root.getBoundingClientRect() : null;
+    if (rr && rr.width >= MIN_LANE) {
+      left = Math.max(left, rr.left);
+      right = Math.min(right, rr.right);
+    }
+    const top = Math.max(box.top, Math.min(box.top + this.dragInset, bottom - 120));
+    return { left, top, width: right - left, height: Math.max(0, bottom - top), right, bottom };
+  }
+
+  // 모바일: 맨 위 탭 줄 · 노트 머리줄의 높이 (카드 · 말풍선이 버튼을 덮지 않게)와 홈 표시줄 자리
+  measureMobile() {
+    const n = parseFloat(getComputedStyle(document.body).getPropertyValue('--safe-area-inset-bottom'));
+    this.safeBottom = Number.isFinite(n) ? n : 0;
+    const ws = document.querySelector('.workspace');
+    if (!ws) return 0;
+    const top = ws.getBoundingClientRect().top;
+    let inset = 0;
+    for (const el of ws.querySelectorAll('.mod-root .workspace-tab-header-container, .mod-root .view-header')) {
+      const b = el.getBoundingClientRect();
+      if (b.width && b.height && b.top <= top + 120) inset = Math.max(inset, b.bottom - top);
+    }
+    return inset;
+  }
+
+  // 작업 영역 윗변에 붙은 창 끄는 자리(탭 바)의 높이. 스타일을 읽어야 해서 마우스가 움직일 때마다가 아니라 fit() 때만 잰다
   measureDragInset() {
     const ws = document.querySelector('.workspace');
     if (!ws) return 0;
     const top = ws.getBoundingClientRect().top;
-    const touch = this.touchOnly();
     let inset = 0;
-    for (const el of ws.querySelectorAll(touch ? '.workspace-tab-header-container, .view-header' : '.workspace-tab-header-container')) {
+    for (const el of ws.querySelectorAll('.workspace-tab-header-container')) {
       const r = el.getBoundingClientRect();
-      if (!r.width || !r.height) continue;
-      if (touch) {
-        if (r.top > top + 120) continue; // 위쪽 줄의 머리줄만 (아래 창의 머리줄은 아니다)
-      } else {
-        if (r.top > top + 4) continue;
-        if (getComputedStyle(el).webkitAppRegion !== 'drag') continue;
-      }
+      if (!r.width || !r.height || r.top > top + 4) continue;
+      if (getComputedStyle(el).webkitAppRegion !== 'drag') continue;
       inset = Math.max(inset, r.bottom - top);
     }
     return inset;
   }
 
+  // force: 키보드 고정을 풀고 다시 잡는다 (설정을 바꿨을 때 · '꼬인 것 풀기')
   fit(force = false) {
     if (!this.el) return;
     if (force) {
       this.kbd = false;
       this.stable = null;
     } else if (this.keyboardHold()) return;
-    this.dragInset = this.measureDragInset();
+    this.dragInset = this.mobile ? this.measureMobile() : this.measureDragInset();
     const r = this.computeRect();
     this.lastRect = r;
     const next = { left: `${Math.round(r.left)}px`, top: `${Math.round(r.top)}px`, width: `${Math.round(r.width)}px`, height: `${Math.round(r.height)}px` };
@@ -271,7 +312,7 @@ class PetStage {
     this.timers.add(id);
   }
 
-  // 크기가 바뀌는 사건 직후에 바로 맞추고, 레이아웃이 자리 잡은 뒤에 두 번 더 맞춘다 (키보드가 내려갈 때 창들이 제 크기를 늦게 찾는다)
+  // 크기가 바뀌는 사건 직후에 바로 맞추고, 레이아웃이 자리 잡은 뒤에 두 번 더 맞춘다
   fitSoon() {
     this.fit();
     this.later(() => this.fit(), 150);
@@ -290,6 +331,9 @@ class PetStage {
       window: [window.innerWidth, window.innerHeight],
       visualViewport: vv ? [Math.round(vv.width), Math.round(vv.height)] : null,
       workspace: box(document.querySelector('.workspace')),
+      toolbar: box(document.querySelector('.mobile-toolbar')),
+      navbar: box(document.querySelector('.mobile-navbar')),
+      safeBottom: this.safeBottom,
       overlayApplied: rr(this.lastRect),
       overlayElement: box(this.el),
       overlayIfRefit: rr(this.computeRect()),
@@ -305,6 +349,8 @@ class PetStage {
   }
 
   forward(e) {
+    // 모바일의 mousemove 는 톡 누른 뒤 브라우저가 흉내 내는 것이다. 고양이는 터치 다리로만 움직인다
+    if (this.mobile) return;
     if (!this.frame || !this.frame.win || this.hidden) return;
     const r = this.rect();
     this.mouse = { x: e.clientX, y: e.clientY };
@@ -343,13 +389,9 @@ class PetStage {
     }
   }
 
-  // 모바일에서 다리가 켜져 있으면 펫 창은 늘 클릭 통과다. 펫 창이 터치를 직접 받으면 다리를 거치지 않아 끌기가 안 된다
-  touchOnly() {
-    return document.body.classList.contains('is-mobile') && this.touch.enabled();
-  }
-
   setInteractive(v) {
-    this.interactive = !!v && !this.touchOnly();
+    // 모바일은 늘 통과: 펫 창이 직접 받으면 고양이를 누른 뒤 다음 탭이 사라진다
+    this.interactive = !!v && !this.mobile;
     if (this.frame && this.frame.iframe) this.frame.iframe.style.pointerEvents = this.interactive ? 'auto' : 'none';
   }
 

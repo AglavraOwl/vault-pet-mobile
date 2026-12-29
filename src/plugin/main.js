@@ -19,6 +19,8 @@ const { Store, DEFAULT_SETTINGS, DEFAULT_PET_NAME } = require('./store');
 const { KitHost, STATE_DEFAULTS } = require('./host');
 const { KitFrame } = require('./frame');
 const { PetStage } = require('./stage');
+const { listenTouch } = require('./touch');
+const { isMobile, pick, loadLocal, saveLocal } = require('./mobile');
 const { PenWatcher } = require('./pen');
 const { isLegacy, legacySummary, legacySettings, LEGACY_COSTUME } = require('./legacy');
 const { loadSafe, backupDaily, readJson } = require('./safedata');
@@ -98,7 +100,11 @@ class HouseView extends ItemView {
   async onOpen() {
     this.contentEl.empty();
     this.contentEl.addClass('kitcommit-house-view');
-    this.mountFrame();
+    // 사이드바에 새로 열면 옵시디언이 화면에 붙이기 전에 onOpen 을 부른다. 그때 iframe 에는 창이 없어서
+    // 열 때마다 콘솔에 'Failed to open view' 가 남았다. 붙은 다음(onResize)에 올린다
+    this.waiting = !this.contentEl.isConnected;
+    if (this.waiting) setTimeout(() => this.onResize(), 0);
+    else this.mountFrame();
   }
 
   mountFrame() {
@@ -118,22 +124,24 @@ class HouseView extends ItemView {
     const fw = this.frame && this.frame.win;
     if (!fw) return;
     const ws = this.app.workspace;
+    // 고양이가 하우스 위에 서 있으면(하우스를 가운데 탭에 연 경우. 처음 설치하면 이렇다) 마우스 움직임이 하우스 iframe 안에 갇혀
+    // 고양이가 눌리지 않았다. 옵시디언 창 좌표로 바꿔 펫 창에 넘긴다. 하우스 안에서 뭔가를 끄는 중에는 넘기지 않는다
+    fw.addEventListener('mousemove', (e) => {
+      const st = this.plugin.stage;
+      const el = this.frame && this.frame.iframe;
+      if (!st || !el || e.buttons || el.ownerDocument !== document) return;
+      const r = el.getBoundingClientRect();
+      st.forward({ clientX: r.left + e.clientX, clientY: r.top + e.clientY, screenX: e.screenX, screenY: e.screenY, buttons: 0, target: el });
+    }, { passive: true });
     fw.addEventListener('mousedown', () => {
       if (ws.getActiveViewOfType(HouseView) !== this) ws.setActiveLeaf(this.leaf, { focus: false });
     }, { capture: true });
-    // vault-pet-mobile: 하우스가 탭으로 열려 있으면 그 iframe 이 터치를 먼저 받아서 옵시디언 문서의 터치 다리(stage.touch)가 못 본다.
-    // 그러면 고양이가 하우스 위에서 터치에 반응하지 않는다. 같은 다리를 하우스 창에도 달아서, 이 iframe 의 좌표를 옵시디언 화면 좌표로 옮겨 넘긴다.
-    // 또 하우스 안을 누르면 옵시디언 문서는 그걸 못 봐서 열려 있던 메뉴가 안 닫힌다. 여기서 닫아 준다
-    const bridge = { capture: true, passive: false };
-    fw.addEventListener('touchstart', (e) => {
-      this.plugin.host.closeMenu();
-      const st = this.plugin.stage;
-      if (st) st.touch.start(e, this.frame && this.frame.iframe);
-    }, bridge);
-    fw.addEventListener('touchmove', (e) => { const st = this.plugin.stage; if (st) st.touch.move(e); }, bridge);
-    fw.addEventListener('touchend', (e) => { const st = this.plugin.stage; if (st) st.touch.end(e, false); }, bridge);
-    fw.addEventListener('touchcancel', (e) => { const st = this.plugin.stage; if (st) st.touch.end(e, true); }, bridge);
+    // vault-pet-mobile: 하우스 안을 누르면 옵시디언 문서는 그걸 못 봐서 열려 있던 메뉴가 안 닫힌다. 여기서 닫아 준다.
+    // 터치 다리가 고양이 위의 터치를 삼키므로 다리보다 먼저 듣는다
+    fw.addEventListener('touchstart', () => this.plugin.host.closeMenu(), { capture: true, passive: true });
     fw.addEventListener('mousedown', () => this.plugin.host.closeMenu(), { capture: true });
+    // 모바일: 하우스가 고양이 밑에 있으면 그 iframe 이 터치를 먼저 받는다. 여기서도 고양이를 누른 것인지 본다
+    if (isMobile()) listenTouch(fw, () => this.plugin.stage && this.plugin.stage.touch, this.frame.iframe);
     fw.addEventListener('keydown', (e) => {
       if (['Control', 'Meta', 'Alt', 'Shift'].includes(e.key)) return;
       if (!(e.ctrlKey || e.metaKey || e.altKey) && !/^F\d+$/.test(e.key)) return;
@@ -157,6 +165,11 @@ class HouseView extends ItemView {
   // 탭을 새 창(팝아웃)이나 다른 분할 창으로 옮기면 iframe 이 새로 읽히면서 비어 버린다. 그러면 다시 올린다
   // (같은 창 안에서 옮기면 문서는 같지만 iframe 안 창이 새것으로 바뀐다)
   onResize() {
+    if (this.waiting && this.contentEl.isConnected) {
+      this.waiting = false;
+      this.mountFrame();
+      return;
+    }
     const fr = this.frame;
     if (!fr) return;
     const stale = !fr.win || !fr.iframe || fr.iframe.contentWindow !== fr.win || fr.iframe.ownerDocument !== this.contentEl.ownerDocument;
@@ -165,6 +178,7 @@ class HouseView extends ItemView {
   }
 
   async onClose() {
+    this.waiting = false;
     if (this.frame) {
       this.plugin.host.detachHouse(this.frame);
       this.frame.destroy();
@@ -271,16 +285,6 @@ class KitSettingTab extends PluginSettingTab {
           .setValue(p.penStopMs() / 1000)
           .setDynamicTooltip()
           .onChange((v) => p.host.setSettings({ penStopSec: v })),
-      );
-    new Setting(el)
-      .setName(t('obs.touchBridge'))
-      .setDesc(t('obs.touchBridgeDesc'))
-      .addToggle((tg) =>
-        tg.setValue(p.settings.get('touchBridge') !== false).onChange((v) => {
-          p.host.setSettings({ touchBridge: v });
-          if (p.stage) p.stage.setInteractive(false);
-          refit();
-        }),
       );
     new Setting(el)
       .setName(t('obs.floorKbd'))
@@ -421,6 +425,7 @@ class KitCommitPlugin extends Plugin {
     const firstInstall = !raw.settings || !!legacy;
     const saveHook = (now) => (now ? this.saveNow() : this.saveSoon());
     this.settings = new Store(raw.settings, DEFAULT_SETTINGS, saveHook);
+    if (isMobile()) this.useLocalSettings(raw.settings);
     this.state = new Store(raw.state, STATE_DEFAULTS, saveHook);
     this.meta = { scanned: false, baseline: { c: 0, l: 0, n: 0, s: 0 }, ...(raw.meta || {}) };
     // 여러 기기 합치기의 판 장부 (plugin/sync.js)
@@ -438,6 +443,9 @@ class KitCommitPlugin extends Plugin {
       if (legacy && legacy.petName) this.settings.data.petName = legacy.petName;
       else if (DEFAULT_PET_NAME[this.settings.data.language]) this.settings.data.petName = DEFAULT_PET_NAME[this.settings.data.language];
     }
+    if (firstInstall) Object.assign(this.settings.data, { friendsOn: false, workshopOn: false }, raw.settings);
+    else if (!this.meta.home3 && !this.settings.get('homeLayout')) this.settings.data.homeLayout = ['goal', 'map', 'todo', 'cat', 'lp', 'quests'].map((id) => ({ id, on: true }));
+    this.meta.home3 = true;
     this.pending = new Set();
     this.typed = new Map(); // 노트 경로 → 이 기기 편집기에서 마지막으로 손댄 때
     this.foreign = new Map(); // 노트 경로 → 이 기기에서 쓰지 않은 변화를 처음 본 때 (FOREIGN_WAIT)
@@ -481,6 +489,20 @@ class KitCommitPlugin extends Plugin {
     // 밝기: 옵시디언 테마를 따라간다
     this.registerEvent(this.app.workspace.on('css-change', () => this.applyTheme()));
     this.app.workspace.onLayoutReady(() => this.start());
+  }
+
+  // 모바일: 자리 · 보이기 · 저전력은 이 기기 값을 쓴다. data.json 에 있던 데스크톱 값은 들고 있다가 저장할 때 그대로 돌려 적는다 (plugin/mobile.js)
+  useLocalSettings(disk) {
+    this.deskSettings = pick(disk);
+    Object.assign(this.settings.data, loadLocal(this.app));
+  }
+
+  // data.json 에 적을 설정
+  settingsForDisk() {
+    if (!this.deskSettings) return this.settings.data;
+    const out = { ...this.settings.data };
+    for (const k of Object.keys(pick(out))) delete out[k];
+    return { ...out, ...this.deskSettings };
   }
 
   onunload() {
@@ -1044,8 +1066,9 @@ class KitCommitPlugin extends Plugin {
   homeData() {
     const ex = (p) => this.isExcludedPath(p);
     const orphans = this.orphanList();
+    this._links = null; // 지도와 같은 때의 링크 수 (막 켰을 때 덜 읽힌 수가 2분 동안 남지 않게)
     return {
-      graph: vaultmap.localGraph(this.app, this.graphCenter(), ex),
+      graph: vaultmap.localGraph(this.app, this.graphCenter() || vaultmap.hubNote(this.app, ex), ex, undefined, true),
       recent: vaultmap.recentNotes(this.app, ex),
       orphans: vaultmap.orphanSummary(this.app, orphans),
       editedToday: vaultmap.editedToday(this.app, ex),
@@ -1185,7 +1208,7 @@ class KitCommitPlugin extends Plugin {
   async showLayoutDebug() {
     const info = this.stage ? this.stage.debugInfo() : { stage: 'not mounted' };
     info.version = this.manifest.version;
-    info.settings = Object.fromEntries(['floorMode', 'floorPct', 'floorKeyboard', 'touchBridge', 'penTyping', 'penStopSec'].map((k) => [k, this.settings.get(k)]));
+    info.settings = Object.fromEntries(['floorMode', 'floorPct', 'floorKeyboard', 'penTyping', 'penStopSec'].map((k) => [k, this.settings.get(k)]));
     const text = JSON.stringify(info);
     console.log('[Vault Pet Mobile] layout', info);
     let copied = false;
@@ -1364,6 +1387,7 @@ class KitCommitPlugin extends Plugin {
       // 깨졌거나 아직 다 안 써졌으면 다음 소식을 기다린다 (지금 것은 그대로, 다음 저장이 덮는다)
       if (!raw || !raw.settings || !raw.state) return;
       this.diskStamp = stamp;
+      if (this.deskSettings) this.deskSettings = pick(raw.settings);
       const local = this.snapshot();
       const r = this.sync.incoming(local, raw);
       // 상대가 어느 판까지 봤는지는 바뀐 게 없어도 적어 둔다 (다음 합치기의 공통 조상)
@@ -1397,7 +1421,7 @@ class KitCommitPlugin extends Plugin {
   // 지금 메모리의 자료 (합치기 재료). 밥 게이지는 따로 들고 있어서 먼저 적어 둔다
   snapshot() {
     if (this.host && this.host.gauge) this.host.gauge.save();
-    return structuredClone({ version: DATA_VERSION, settings: this.settings.data, state: this.state.data, usage: this.usage.data, meta: this.meta });
+    return structuredClone({ version: DATA_VERSION, settings: this.settingsForDisk(), state: this.state.data, usage: this.usage.data, meta: this.meta });
   }
 
   // 합친 자료를 메모리에 넣는다. core 모듈들이 같은 객체를 들고 있어서 갈아 끼우지 않고 안을 바꾼다
@@ -1406,7 +1430,9 @@ class KitCommitPlugin extends Plugin {
       for (const k of Object.keys(target)) if (!(k in src)) delete target[k];
       Object.assign(target, src);
     };
+    const own = this.deskSettings ? pick(this.settings.data) : null;
     put(this.settings.data, m.settings || {});
+    if (own) Object.assign(this.settings.data, own);
     put(this.state.data, m.state || {});
     put(this.usage.data, m.usage || {});
     this.meta.sync = m.meta.sync;
@@ -1445,6 +1471,11 @@ class KitCommitPlugin extends Plugin {
     window.open(STAR_URL);
   }
 
+  // 후원 페이지 (core/support.js 의 PLACES). 누를 때만 브라우저로 연다
+  openSupport(url) {
+    window.open(url);
+  }
+
   openCostumeIdea() {
     window.open(COSTUME_URL);
   }
@@ -1465,7 +1496,8 @@ class KitCommitPlugin extends Plugin {
     }
     this.dirty = false;
     this.meta.lastSeen = Date.now();
-    const data = { version: DATA_VERSION, settings: this.settings.data, state: this.state.data, usage: this.usage.data, meta: this.meta };
+    if (this.deskSettings) saveLocal(this.app, this.settings.data);
+    const data = { version: DATA_VERSION, settings: this.settingsForDisk(), state: this.state.data, usage: this.usage.data, meta: this.meta };
     // 공유하는 칸이 바뀌었으면 새 판 번호 (plugin/sync.js)
     if (this.sync) this.meta = this.sync.stamp(data).meta;
     try {
